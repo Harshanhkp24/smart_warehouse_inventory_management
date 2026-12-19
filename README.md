@@ -6,7 +6,7 @@ A warehouse-specific monitoring system that compares camera observations with si
 
 The app supports importing a warehouse inventory CSV and configuring zones with camera names. A one-click fictional demo setup is available for exploring the UI. Inventory and reviewed movement events are stored in local SQLite (`data/warehouse.db`); zone configuration is saved to `data/site_config.json`. Both runtime files are excluded from Git. It also supports local video review and ByteTrack zone observations when a YOLO model is configured.
 
-The inventory comparison view accepts audited observed counts by SKU and zone. It reports matched quantities, shortages, overages, wrong-zone counts, unobserved SKUs, and unknown SKUs. A fictional demo observation snapshot previews the report. Generic camera detections are not treated as SKU counts; camera-to-SKU identification remains future work.
+The inventory comparison view accepts audited observed counts by SKU and zone. It reports matched quantities, shortages, overages, wrong-zone counts, unobserved SKUs, and unknown SKUs. A fictional demo observation snapshot previews the report. Camera scans can identify SKUs from UPC/EAN/GTIN barcodes in the imported inventory; generic object classes are not treated as SKU identity.
 
 ## Run locally
 
@@ -17,9 +17,18 @@ pip install -r requirements.txt
 streamlit run app/dashboard.py
 ```
 
-Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable detections. Without it, the dashboard clearly reports that detections are unavailable; it does not pretend to have analyzed the footage. Use the dashboard's CSV template for inventory import.
+## Run the automated checks
 
-For a live camera scan, configure camera zones, import the manager's SKU list, and map each model class to the SKU it represents in **Warehouse setup**. In **Video review**, provide an RTSP/RTSPS URL and run a bounded scan. The stream URL is used for that scan and is not saved in site configuration. Quality-gated tracks for mapped classes update observed counts and the inventory comparison. Expected quantities from the manager's inventory remain the baseline. A generic detector cannot distinguish two SKUs that look alike; use a site-trained model or barcode/label reader for that case.
+```powershell
+pip install -r requirements-test.txt
+python -m pytest -q
+```
+
+The barcode integration test generates and reads a sample EAN-13 label when the native ZXing module can load. The project CI runs this check on Linux.
+
+Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable object tracking. Barcode-only scans use the imported SKU barcode values and do not require a detection model. Use the dashboard's CSV template for inventory import.
+
+For a live camera scan, configure camera zones and import the manager's SKU list. Add a `barcode` column (UPC/EAN/GTIN values kept as text) for direct SKU identification. If using a site-trained model, map its exact class names to SKUs as a fallback. In **Video review**, provide an RTSP/RTSPS URL and run a bounded scan. The stream URL is used for that scan and is not saved in site configuration. Barcode reads and quality-gated tracks update observed counts and the inventory comparison. Expected quantities from the manager's inventory remain the baseline. See [the pilot use case](docs/pilot-use-case.md) for camera placement, assumptions, and acceptance criteria.
 
 Run the REST API separately with `py -m uvicorn app.api:app --reload`. Open `http://127.0.0.1:8000/docs` to explore the inventory, comparison, event, and review endpoints. Streamlit currently uses the same SQLite repository directly; production deployment should use a shared PostgreSQL database when the API and dashboard run as separate services.
 

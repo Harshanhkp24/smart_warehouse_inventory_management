@@ -13,6 +13,7 @@ class InventoryItem(BaseModel):
     product_name: str = Field(min_length=1)
     expected_zone: str = Field(min_length=1)
     expected_quantity: int = Field(ge=0)
+    barcode: str = ""
 
 
 class InventoryImport(BaseModel):

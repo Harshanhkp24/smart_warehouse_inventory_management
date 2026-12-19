@@ -23,8 +23,12 @@ def initialize():
             sku TEXT PRIMARY KEY,
             product_name TEXT NOT NULL,
             expected_zone TEXT NOT NULL,
-            expected_quantity INTEGER NOT NULL CHECK(expected_quantity >= 0)
+            expected_quantity INTEGER NOT NULL CHECK(expected_quantity >= 0),
+            barcode TEXT NOT NULL DEFAULT ''
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(inventory)")}
+        if "barcode" not in columns:
+            db.execute("ALTER TABLE inventory ADD COLUMN barcode TEXT NOT NULL DEFAULT ''")
         db.execute("""CREATE TABLE IF NOT EXISTS movement_events (
             event_id TEXT PRIMARY KEY,
             observed_at TEXT NOT NULL,
@@ -132,21 +136,27 @@ def inventory_comparison():
 def replace_inventory(items):
     normalized = []
     seen = set()
+    seen_barcodes = set()
     for item in items:
         sku = str(item.get("sku", "")).strip()
         name = str(item.get("product_name", "")).strip()
         zone = str(item.get("expected_zone", "")).strip()
+        barcode = str(item.get("barcode", "")).strip()
         quantity = item.get("expected_quantity")
         if not sku or sku in seen or not name or not zone:
             raise ValueError("Each inventory row requires a unique SKU, product name, and expected zone")
         if isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or int(quantity) != quantity or quantity < 0:
             raise ValueError(f"Expected quantity for {sku} must be a non-negative whole number")
         seen.add(sku)
-        normalized.append((sku, name, zone, int(quantity)))
+        if barcode and barcode in seen_barcodes:
+            raise ValueError(f"Barcode {barcode} is assigned to more than one SKU")
+        if barcode:
+            seen_barcodes.add(barcode)
+        normalized.append((sku, name, zone, int(quantity), barcode))
     with connect() as db:
         db.execute("BEGIN")
         db.execute("DELETE FROM inventory")
-        db.executemany("INSERT INTO inventory VALUES (?, ?, ?, ?)", normalized)
+        db.executemany("INSERT INTO inventory(sku, product_name, expected_zone, expected_quantity, barcode) VALUES (?, ?, ?, ?, ?)", normalized)
     return len(normalized)
 
 
