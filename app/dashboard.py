@@ -8,6 +8,7 @@ import streamlit as st
 
 from app.services import events, inventory
 from app.worker import process_video
+from app.barcodes import ean13_svg, qr_code_png
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = Path(os.getenv("WAREHOUSE_VIDEO_DIR", ROOT / "data" / "videos"))
@@ -53,11 +54,19 @@ with setup_tab:
     )
     st.download_button("Download CSV template", template.to_csv(index=False), "inventory_template.csv", "text/csv")
     current_inventory = inventory.list_expected()
+    demo_inventory = pd.read_csv(ROOT / "data" / "demo_inventory.csv", dtype={"sku": "string", "barcode": "string"})
+    demo_skus = set(demo_inventory["sku"].astype(str))
+    if current_inventory and {row["sku"] for row in current_inventory} == demo_skus and not any(row.get("barcode") for row in current_inventory):
+        st.caption("This fictional demo inventory predates the camera test labels.")
+        if st.button("Add sample camera barcodes to demo inventory"):
+            inventory.replace_expected(demo_inventory.to_dict("records"))
+            st.success("Added fictional test barcodes to the demo SKUs.")
+            st.rerun()
     if not current_inventory and not config.get("zones"):
         st.caption("Want a populated screen? Load fictional demo data to explore setup. It will not create camera observations.")
         if st.button("Load demo warehouse setup"):
-            demo_inventory = pd.read_csv(ROOT / "data" / "demo_inventory.csv").to_dict("records")
-            inventory.replace_expected(demo_inventory)
+            demo_rows = pd.read_csv(ROOT / "data" / "demo_inventory.csv", dtype={"sku": "string", "barcode": "string"}).to_dict("records")
+            inventory.replace_expected(demo_rows)
             config["site_name"] = "Demo Warehouse"
             config["zones"] = [
                 {"zone_name": "Receiving", "camera_name": "Demo Camera", "notes": "Demo zone", "polygon_normalized": "0.02,0.08;0.30,0.08;0.30,0.92;0.02,0.92"},
@@ -106,6 +115,27 @@ with setup_tab:
         st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
         st.info("Expected stock comes from the manager's system. Camera scans can identify matching SKU barcodes when labels are visible; model-class mappings remain a fallback for site-trained models.")
+        printable = [row for row in inventory.list_expected() if len(str(row.get("barcode", ""))) == 13 and str(row.get("barcode", "")).isdigit()]
+        if printable:
+            selected_label_sku = st.selectbox("Test barcode label", [row["sku"] for row in printable])
+            selected_label = next(row for row in printable if row["sku"] == selected_label_sku)
+            try:
+                label_svg = ean13_svg(selected_label["barcode"])
+                st.download_button(
+                    "Download printable EAN-13 test label",
+                    label_svg,
+                    file_name=f"{selected_label_sku}_barcode.svg",
+                    mime="image/svg+xml",
+                )
+            except ValueError as exc:
+                st.caption(f"No printable EAN-13 label: {exc}")
+            st.download_button(
+                "Download printable QR camera-test label",
+                qr_code_png(selected_label["barcode"]),
+                file_name=f"{selected_label_sku}_qr_test.png",
+                mime="image/png",
+                help="This encodes the same imported code in a QR symbol so webcam testing also works when the Windows barcode DLL is blocked.",
+            )
     else:
         st.info("No inventory imported yet. Load the demo warehouse setup or import the company's inventory before comparing counts.")
 
@@ -189,7 +219,13 @@ with review_tab:
     st.caption("Scan a camera view that covers configured zones. Visible SKU barcodes are the preferred identifier; quality-gated model tracks are a fallback. Scans update observed counts, while manager-imported expected quantities remain the baseline.")
     configured_cameras = sorted({str(zone.get("camera_name", "")).strip() for zone in config.get("zones", []) if str(zone.get("camera_name", "")).strip()})
     live_camera = st.selectbox("Camera", configured_cameras, key="live_camera") if configured_cameras else ""
-    live_source = st.text_input("RTSP camera URL", type="password", placeholder="rtsp://camera-address/stream", help="Used for this scan only; it is not saved in warehouse configuration.")
+    live_input_type = st.radio("Video input", ["Computer webcam", "RTSP camera"], horizontal=True, key="live_input_type")
+    if live_input_type == "Computer webcam":
+        webcam_index = st.number_input("Webcam index", min_value=0, max_value=8, value=0, step=1, help="Start with 0. If another camera is connected, try 1.")
+        live_source = f"webcam:{int(webcam_index)}"
+        st.caption("The webcam must be connected to the computer running Streamlit. Close other apps that may be using it.")
+    else:
+        live_source = st.text_input("RTSP camera URL", type="password", placeholder="rtsp://camera-address/stream", help="Used for this scan only; it is not saved in site configuration.")
     scan_seconds = st.slider("Scan duration (seconds)", 5, 60, 15)
     if st.button("Scan live camera and update observed counts", type="primary", disabled=not bool(live_camera and live_source)):
         camera_zones_live = [zone for zone in config.get("zones", []) if zone.get("camera_name") == live_camera]

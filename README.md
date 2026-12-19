@@ -30,6 +30,16 @@ Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable object tr
 
 For a live camera scan, configure camera zones and import the manager's SKU list. Add a `barcode` column (UPC/EAN/GTIN values kept as text) for direct SKU identification. If using a site-trained model, map its exact class names to SKUs as a fallback. In **Video review**, provide an RTSP/RTSPS URL and run a bounded scan. The stream URL is used for that scan and is not saved in site configuration. Barcode reads and quality-gated tracks update observed counts and the inventory comparison. Expected quantities from the manager's inventory remain the baseline. See [the pilot use case](docs/pilot-use-case.md) for camera placement, assumptions, and acceptance criteria.
 
+### Quick test with a laptop webcam
+
+1. Start Streamlit on the same computer as the webcam: `streamlit run app/dashboard.py`.
+2. In **Warehouse setup**, click **Load demo warehouse setup**. This adds fictional SKUs, three camera zones, and sample EAN-13 codes. If you loaded the demo before, click **Add sample camera barcodes to demo inventory**.
+3. Download and print the **DEMO-BOX-001** QR camera-test label shown under Inventory. Hold it in clear view in the left third of the webcam image (the demo Receiving zone). The EAN-13 label is also available where the native linear-barcode decoder can load.
+4. Open **Video review**, choose **Demo Camera**, select **Computer webcam**, keep webcam index `0`, and scan for 15 seconds.
+5. Open **Inventory comparison**. DEMO-BOX-001 should show an observed count of 1 and a shortage against the fictional expected count of 12.
+
+The webcam is opened by the Python process running Streamlit, so it must be attached to that computer and not be busy in another app. If index `0` fails, try `1`. A remote browser cannot pass its webcam to a separately hosted Streamlit server through this option; use RTSP for a remote camera. On Windows, if Application Control blocks ZXing's native DLL, the scanner falls back to QR codes; run the app on Linux or an approved machine to scan linear UPC/EAN labels.
+
 Run the REST API separately with `py -m uvicorn app.api:app --reload`. Open `http://127.0.0.1:8000/docs` to explore the inventory, comparison, event, and review endpoints. Streamlit currently uses the same SQLite repository directly; production deployment should use a shared PostgreSQL database when the API and dashboard run as separate services.
 
 ## Video handling

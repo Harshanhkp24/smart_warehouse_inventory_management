@@ -24,11 +24,20 @@ class OpenCVVideoSource:
     def __init__(self, source: str | Path):
         self.source = str(source)
         parsed = urlparse(self.source)
-        if parsed.scheme and parsed.scheme.lower() not in {"rtsp", "rtsps"}:
-            raise ValueError("Video source must be a local file or an RTSP(S) camera URL")
-        if not parsed.scheme and not Path(self.source).is_file():
-            raise ValueError(f"Video file does not exist: {self.source}")
-        self.capture = cv2.VideoCapture(self.source)
+        scheme = parsed.scheme.lower()
+        if scheme == "webcam":
+            camera_index = parsed.path or parsed.netloc
+            if not camera_index.isdigit():
+                raise ValueError("Webcam source must use the form webcam:0")
+            self.capture = cv2.VideoCapture(int(camera_index))
+        elif scheme in {"rtsp", "rtsps"}:
+            self.capture = cv2.VideoCapture(self.source)
+        elif scheme:
+            raise ValueError("Video source must be a local file, webcam:N, or an RTSP(S) camera URL")
+        else:
+            if not Path(self.source).is_file():
+                raise ValueError(f"Video file does not exist: {self.source}")
+            self.capture = cv2.VideoCapture(self.source)
         if not self.capture.isOpened():
             self.capture.release()
             raise ValueError("Video source could not be opened; check the file or camera connection")

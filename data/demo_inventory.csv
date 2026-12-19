@@ -1,4 +1,4 @@
-sku,product_name,expected_zone,expected_quantity
-DEMO-BOX-001,Small shipping carton,Receiving,12
-DEMO-BOX-002,Medium shipping carton,Storage A,8
-DEMO-BOX-003,Large shipping carton,Dispatch,5
+sku,product_name,expected_zone,expected_quantity,barcode
+DEMO-BOX-001,Small shipping carton,Receiving,12,2000000000015
+DEMO-BOX-002,Medium shipping carton,Storage A,8,2000000000022
+DEMO-BOX-003,Large shipping carton,Dispatch,5,2000000000039
