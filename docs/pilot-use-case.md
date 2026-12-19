@@ -18,6 +18,7 @@ This pilot is not a replacement for a WMS, ERP, or security camera system. The m
 
 - One inventory row currently represents one SKU and one expected zone. Start the pilot with SKUs assigned to a single mapped zone; multi-location stock needs a location-level inventory model.
 - The barcode reader counts readable labels, not hidden units. It cannot infer a full pallet quantity from one visible carton label.
+- The laptop-webcam test can use the generated QR label. Linear UPC/EAN reading requires ZXing's native module to load; if Windows Application Control blocks that module, use the QR fallback for a UI test or run the linear-barcode pilot on Linux/an approved machine.
 - Multiple packages with readable codes can be counted as separate labels in the same frame. The scan is a cycle-count aid, not a continuous guarantee of stock-on-hand.
 - SKU barcode labels need to be visible to the camera. If labels are not visible, use handheld scanning, RFID, or a site-trained recognition model.
 - Camera credentials are entered for a scan and are not written to the site configuration. Production deployments should place credentials in a secret store and run a persistent worker near the camera network.

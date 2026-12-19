@@ -49,6 +49,8 @@ def _frame_evidence(image, box, polygons, label, evidence_dir, identity):
 
 def _display_source_name(source):
     parsed = urlparse(str(source))
+    if parsed.scheme.lower() == "webcam":
+        return f"Computer webcam {parsed.path or parsed.netloc}"
     if parsed.scheme.lower() in {"rtsp", "rtsps"}:
         return f"RTSP camera ({parsed.hostname or 'configured source'})"
     return Path(source).name

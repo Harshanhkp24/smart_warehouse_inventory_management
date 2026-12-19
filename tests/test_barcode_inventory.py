@@ -4,9 +4,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import cv2
 
 from app import database
-from app.barcodes import read_inventory_barcodes
+from app.barcodes import ean13_svg, qr_code_png, read_inventory_barcodes
+from app import video_sources
 from app.video_sources import VideoFrame
 from app import worker
 
@@ -43,6 +45,50 @@ def test_existing_inventory_database_gets_optional_barcode_column(tmp_path, monk
     row = database.list_inventory()[0]
     assert row["sku"] == "SKU-1"
     assert row["barcode"] == ""
+
+
+def test_computer_webcam_source_opens_selected_index(monkeypatch):
+    opened = []
+
+    class FakeCapture:
+        def isOpened(self):
+            return True
+
+        def get(self, _property):
+            return 30
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(video_sources.cv2, "VideoCapture", lambda index: opened.append(index) or FakeCapture())
+
+    source = video_sources.OpenCVVideoSource("webcam:1")
+    source.close()
+
+    assert opened == [1]
+
+
+def test_test_label_generator_requires_valid_ean13():
+    svg = ean13_svg("2000000000015")
+
+    assert '<svg' in svg
+    assert "2000000000015" in svg
+    with pytest.raises(ValueError, match="check digit"):
+        ean13_svg("2000000000016")
+
+
+def test_opencv_qr_fallback_reads_downloadable_camera_test_label():
+    label = np.frombuffer(qr_code_png("2000000000015"), dtype=np.uint8)
+    image = cv2.imdecode(label, cv2.IMREAD_COLOR)
+    height, width = image.shape[:2]
+    counts, unknown = read_inventory_barcodes(
+        image,
+        [("Receiving", [(0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)])],
+        {"2000000000015": "DEMO-BOX-001"},
+    )
+
+    assert counts == Counter({("DEMO-BOX-001", "Receiving"): 1})
+    assert not unknown
 
 
 def test_vision_observations_change_observed_count_not_manager_expected(isolated_database):
