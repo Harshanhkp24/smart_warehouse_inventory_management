@@ -1,0 +1,38 @@
+services:
+  api:
+    build: .
+    command: ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      WAREHOUSE_DB_PATH: /runtime/warehouse.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - warehouse_data:/runtime
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    command: ["python", "-m", "streamlit", "run", "app/dashboard.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    environment:
+      WAREHOUSE_DB_PATH: /runtime/warehouse.db
+      WAREHOUSE_CONFIG_PATH: /runtime/site_config.json
+      WAREHOUSE_VIDEO_DIR: /videos
+    ports:
+      - "8504:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    volumes:
+      - warehouse_data:/runtime
+      - warehouse_videos:/videos
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  warehouse_data:
+  warehouse_videos:
