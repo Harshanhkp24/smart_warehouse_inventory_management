@@ -4,7 +4,7 @@ A warehouse-specific monitoring system that compares camera observations with si
 
 ## First milestone
 
-The app supports importing a warehouse inventory CSV and configuring zones with camera names. Inventory and reviewed movement events are stored in local SQLite (`data/warehouse.db`); zone configuration is saved to `data/site_config.json`. Both are excluded from Git. It also supports local video review and ByteTrack zone observations when a YOLO model is configured.
+The app supports importing a warehouse inventory CSV and configuring zones with camera names. A one-click fictional demo setup is available for exploring the UI. Inventory and reviewed movement events are stored in local SQLite (`data/warehouse.db`); zone configuration is saved to `data/site_config.json`. Both runtime files are excluded from Git. It also supports local video review and ByteTrack zone observations when a YOLO model is configured.
 
 ## Run locally
 
