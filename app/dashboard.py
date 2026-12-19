@@ -1,67 +1,153 @@
+import json
 import os
 from pathlib import Path
 
 import cv2
+import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = ROOT / "data" / "videos"
+CONFIG_PATH = ROOT / "data" / "site_config.json"
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
+INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
+ZONE_COLUMNS = ["zone_name", "camera_name", "notes"]
 
-st.set_page_config(page_title="Warehouse Vision | Review", page_icon="📦", layout="wide")
+
+def load_config():
+    if not CONFIG_PATH.exists():
+        return {"site_name": "My warehouse", "inventory": [], "zones": []}
+    try:
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"site_name": "My warehouse", "inventory": [], "zones": []}
+
+
+def save_config(config):
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+st.set_page_config(page_title="Warehouse Vision | Setup & Review", page_icon="📦", layout="wide")
 st.title("Warehouse Vision")
-st.caption("Video review · observations are not inventory adjustments")
+st.caption("Site-specific inventory setup and cautious camera review")
 
-with st.sidebar:
-    st.header("Video source")
-    st.caption("Choose a local development video. Live camera sources will be configured per site in a later milestone.")
+config = load_config()
+setup_tab, review_tab = st.tabs(["Warehouse setup", "Video review"])
+
+with setup_tab:
+    st.subheader("Configure this warehouse")
+    st.caption("Inventory and zone configuration is saved locally in data/site_config.json.")
+    site_name = st.text_input("Warehouse name", value=config.get("site_name", "My warehouse"))
+
+    st.markdown("#### Inventory")
+    st.write("Import a CSV with `sku`, `product_name`, `expected_zone`, and `expected_quantity` columns.")
+    template = pd.DataFrame(
+        [{"sku": "SKU-001", "product_name": "Sample carton", "expected_zone": "A-01", "expected_quantity": 24}]
+    )
+    st.download_button("Download CSV template", template.to_csv(index=False), "inventory_template.csv", "text/csv")
+    uploaded = st.file_uploader("Inventory CSV", type=["csv"], help="The CSV is validated before replacing the saved inventory.")
+    if uploaded:
+        try:
+            incoming = pd.read_csv(uploaded)
+            missing = [column for column in INVENTORY_COLUMNS if column not in incoming.columns]
+            if missing:
+                st.error(f"CSV is missing required columns: {', '.join(missing)}")
+            else:
+                incoming = incoming[INVENTORY_COLUMNS].copy()
+                incoming["sku"] = incoming["sku"].astype("string").str.strip()
+                incoming["product_name"] = incoming["product_name"].astype("string").str.strip()
+                incoming["expected_zone"] = incoming["expected_zone"].astype("string").str.strip()
+                incoming["expected_quantity"] = pd.to_numeric(incoming["expected_quantity"], errors="coerce")
+                invalid = incoming["sku"].isna() | incoming["sku"].eq("") | incoming["expected_quantity"].isna() | (incoming["expected_quantity"] < 0)
+                duplicate_skus = incoming["sku"].duplicated(keep=False)
+                if invalid.any() or duplicate_skus.any():
+                    st.error("CSV has blank SKUs, duplicate SKUs, or invalid/negative quantities. Fix these rows before importing.")
+                else:
+                    st.dataframe(incoming, hide_index=True, width="stretch")
+                    if st.button("Save imported inventory", type="primary"):
+                        config["site_name"] = site_name.strip() or "My warehouse"
+                        config["inventory"] = incoming.astype(object).where(pd.notna(incoming), None).to_dict("records")
+                        save_config(config)
+                        st.success(f"Saved {len(incoming)} inventory records.")
+                        st.rerun()
+        except Exception as exc:
+            st.error(f"Could not read this CSV: {exc}")
+
+    saved_inventory = pd.DataFrame(config.get("inventory", []), columns=INVENTORY_COLUMNS)
+    if not saved_inventory.empty:
+        st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
+        st.dataframe(saved_inventory, hide_index=True, width="stretch")
+    else:
+        st.info("No inventory imported yet. Camera observations will not be compared against stock expectations.")
+
+    st.markdown("#### Zones and camera mapping")
+    st.write("List the warehouse zones and the camera that covers each one. These definitions are configuration, not vision detections.")
+    zones = pd.DataFrame(config.get("zones", []), columns=ZONE_COLUMNS)
+    edited_zones = st.data_editor(
+        zones,
+        key="zone_editor",
+        num_rows="dynamic",
+        column_config={
+            "zone_name": st.column_config.TextColumn("Zone name", required=True),
+            "camera_name": st.column_config.TextColumn("Camera name", required=True),
+            "notes": st.column_config.TextColumn("Notes"),
+        },
+        hide_index=True,
+        width="stretch",
+    )
+    if st.button("Save warehouse setup"):
+        names = edited_zones["zone_name"].fillna("").astype(str).str.strip()
+        cameras = edited_zones["camera_name"].fillna("").astype(str).str.strip()
+        if ((names == "") | (cameras == "")).any():
+            st.error("Every configured zone needs both a zone name and a camera name.")
+        elif names.duplicated().any():
+            st.error("Zone names must be unique within this warehouse.")
+        else:
+            config["site_name"] = site_name.strip() or "My warehouse"
+            config["zones"] = edited_zones.fillna("").to_dict("records")
+            save_config(config)
+            st.success("Warehouse name and zones saved.")
+
+with review_tab:
+    st.subheader("Recorded video review")
+    st.caption("This view inspects individual frames. It does not update inventory.")
     candidates = sorted(p for p in VIDEO_DIR.glob("*") if p.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv"})
-    chosen = st.selectbox("Recorded video", candidates, format_func=lambda p: p.name if p else "") if candidates else None
+    if not candidates:
+        st.info("Add an MP4, MOV, AVI, or MKV file to `data/videos/`. Video files are excluded from Git.")
+    else:
+        chosen = st.selectbox("Recorded video", candidates, format_func=lambda p: p.name)
+        if not MODEL_PATH or not Path(MODEL_PATH).is_file():
+            st.warning("No usable detection model is configured. Video can be previewed, but detections and inventory conclusions are unavailable.")
+            st.video(str(chosen))
+        else:
+            try:
+                from ultralytics import YOLO
 
-if not candidates:
-    st.info("Add an MP4, MOV, AVI, or MKV file to `data/videos/` to begin. Video files are excluded from Git.")
-    st.stop()
-
-if not MODEL_PATH or not Path(MODEL_PATH).is_file():
-    st.warning("No usable detection model is configured. Video can be previewed, but detections and inventory conclusions are unavailable.")
-    st.video(str(chosen))
-    st.stop()
-
-try:
-    from ultralytics import YOLO
-    model = YOLO(MODEL_PATH)
-except Exception as exc:
-    st.error(f"Could not load the configured model: {exc}")
-    st.stop()
-
-st.success("Model loaded. This preview samples frames for review; it does not update inventory.")
-cap = cv2.VideoCapture(str(chosen))
-if not cap.isOpened():
-    st.error("The selected video could not be opened.")
-    st.stop()
-
-fps = cap.get(cv2.CAP_PROP_FPS) or 0
-frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-duration = frame_count / fps if fps > 0 else 0
-st.caption(f"{chosen.name} · {frame_count} frames · {duration:.1f} seconds")
-frame_no = st.slider("Frame to inspect", 0, max(frame_count - 1, 0), 0)
-cap.set(cv2.CAP_PROP_POS_FRAMES, frame_no)
-ok, frame = cap.read()
-cap.release()
-if not ok:
-    st.error("Could not read this frame. Check the source video quality or encoding.")
-    st.stop()
-
-result = model.predict(frame, verbose=False)[0]
-annotated = result.plot()
-st.image(cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), caption=f"Frame {frame_no}", use_container_width=True)
-if result.boxes is None or len(result.boxes) == 0:
-    st.info("No objects detected in this frame. A single frame is not enough to conclude that inventory is missing.")
-else:
-    rows = []
-    for box in result.boxes:
-        class_id = int(box.cls.item())
-        rows.append({"Class": result.names.get(class_id, str(class_id)), "Confidence": round(float(box.conf.item()), 3)})
-    st.subheader("Frame observations")
-    st.dataframe(rows, use_container_width=True, hide_index=True)
-    st.caption("Detections are model observations only. Zone transitions, inventory reconciliation, and manager review are not implemented yet.")
+                model = YOLO(MODEL_PATH)
+                cap = cv2.VideoCapture(str(chosen))
+                if not cap.isOpened():
+                    st.error("The selected video could not be opened.")
+                else:
+                    fps = cap.get(cv2.CAP_PROP_FPS) or 0
+                    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    duration = frame_count / fps if fps > 0 else 0
+                    st.caption(f"{chosen.name} · {frame_count} frames · {duration:.1f} seconds")
+                    frame_no = st.slider("Frame to inspect", 0, max(frame_count - 1, 0), 0)
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_no)
+                    ok, frame = cap.read()
+                    cap.release()
+                    if not ok:
+                        st.error("Could not read this frame. Check the source video quality or encoding.")
+                    else:
+                        result = model.predict(frame, verbose=False)[0]
+                        st.image(cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB), caption=f"Frame {frame_no}", width="stretch", alt="Selected video frame annotated with model detections")
+                        if result.boxes is None or len(result.boxes) == 0:
+                            st.info("No objects detected in this frame. A single frame is not enough to conclude that inventory is missing.")
+                        else:
+                            rows = [{"Class": result.names.get(int(box.cls.item()), str(int(box.cls.item()))), "Confidence": round(float(box.conf.item()), 3)} for box in result.boxes]
+                            st.subheader("Frame observations")
+                            st.dataframe(rows, width="stretch", hide_index=True)
+                            st.caption("Detections are model observations only. Zone transitions, inventory reconciliation, and manager review are not implemented yet.")
+            except Exception as exc:
+                st.error(f"Could not load the configured model or analyze this frame: {exc}")
