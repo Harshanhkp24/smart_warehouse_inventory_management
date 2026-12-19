@@ -6,6 +6,8 @@ A warehouse-specific monitoring system that compares camera observations with si
 
 The app supports importing a warehouse inventory CSV and configuring zones with camera names. A one-click fictional demo setup is available for exploring the UI. Inventory and reviewed movement events are stored in local SQLite (`data/warehouse.db`); zone configuration is saved to `data/site_config.json`. Both runtime files are excluded from Git. It also supports local video review and ByteTrack zone observations when a YOLO model is configured.
 
+The inventory comparison view accepts audited observed counts by SKU and zone. It reports matched quantities, shortages, overages, wrong-zone counts, unobserved SKUs, and unknown SKUs. A fictional demo observation snapshot previews the report. Generic camera detections are not treated as SKU counts; camera-to-SKU identification remains future work.
+
 ## Run locally
 
 ```powershell
@@ -17,7 +19,7 @@ streamlit run app/dashboard.py
 
 Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable detections. Without it, the dashboard clearly reports that detections are unavailable; it does not pretend to have analyzed the footage. Use the dashboard's CSV template for inventory import.
 
-Run the REST API separately with `py -m uvicorn app.api:app --reload`. Open `http://127.0.0.1:8000/docs` to explore the inventory, event, and review endpoints. Streamlit currently uses the same SQLite repository directly; production deployment should use a shared PostgreSQL database when the API and dashboard run as separate services.
+Run the REST API separately with `py -m uvicorn app.api:app --reload`. Open `http://127.0.0.1:8000/docs` to explore the inventory, comparison, event, and review endpoints. Streamlit currently uses the same SQLite repository directly; production deployment should use a shared PostgreSQL database when the API and dashboard run as separate services.
 
 ## Video handling
 
