@@ -37,11 +37,11 @@ Original footage should remain in an access-controlled video store or the site's
 
 During sequential processing, every decoded frame is checked for minimum resolution, sharpness, and exposure. Poor-quality frames are excluded from detection. The worker resets its tracker association state at the start of an uncertain section, records the affected frame range and quality flags, then starts fresh when usable frames resume. This prevents it from associating objects across an untrusted video gap. Track continuity can still fail during normal occlusion, so a human reviews each candidate.
 
-The dashboard can run a bounded RTSP(S) scan for a configured camera. A manager maps exact model class names to imported SKUs. Only stable tracks in that camera's configured zones contribute to observed counts; those observations update the comparison snapshot, while expected inventory remains unchanged. A scan does not infer zero for SKUs it did not see, because the camera may not cover every location. This is suitable only when the selected model class uniquely represents the mapped SKU; visually similar SKUs require a SKU-capable model or barcode/label reader.
+The dashboard can run a bounded RTSP(S) scan for a configured camera. UPC/EAN/GTIN barcode values imported with the manager's SKUs provide direct product identity when labels are visible. Exact model-class-to-SKU mappings remain available for site-trained models. Reads inside configured zones update observed counts; expected inventory remains unchanged. Codes missing from the SKU import are surfaced as unknown. A scan does not infer zero for SKUs it did not see, because the camera may not cover every location.
 
 ## Current verification boundary
 
-Inventory comparison currently consumes audited SKU counts. The generic detector does not recognize warehouse-specific SKUs, so the camera pipeline does not generate those counts yet. Camera-to-SKU identification requires a barcode/label reader or a validated site-specific model and labeled footage.
+The inventory CSV/API can carry a product barcode with each SKU. The barcode reader decodes visible labels from quality-gated frames and counts them by configured zone. Generic detector classes still do not recognize warehouse-specific SKUs; use barcodes or a validated site-specific model. See [the pilot use case](pilot-use-case.md) for the supported operating assumptions and next integration steps.
 
 ## Deployment shape
 

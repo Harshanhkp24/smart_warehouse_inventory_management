@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = Path(os.getenv("WAREHOUSE_VIDEO_DIR", ROOT / "data" / "videos"))
 CONFIG_PATH = Path(os.getenv("WAREHOUSE_CONFIG_PATH", ROOT / "data" / "site_config.json"))
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
-INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
+INVENTORY_REQUIRED_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
+INVENTORY_COLUMNS = [*INVENTORY_REQUIRED_COLUMNS, "barcode"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
 MAPPING_COLUMNS = ["model_class", "sku"]
 OBSERVATION_COLUMNS = ["sku", "observed_zone", "observed_quantity", "source", "notes"]
@@ -46,9 +47,9 @@ with setup_tab:
     site_name = st.text_input("Warehouse name", value=config.get("site_name", "My warehouse"))
 
     st.markdown("#### Inventory")
-    st.write("Import a CSV with `sku`, `product_name`, `expected_zone`, and `expected_quantity` columns.")
+    st.write("Import a CSV with `sku`, `product_name`, `expected_zone`, and `expected_quantity` columns. Add `barcode` (UPC/EAN/GTIN text) to enable camera SKU identification.")
     template = pd.DataFrame(
-        [{"sku": "SKU-001", "product_name": "Sample carton", "expected_zone": "A-01", "expected_quantity": 24}]
+        [{"sku": "SKU-001", "product_name": "Sample carton", "expected_zone": "A-01", "expected_quantity": 24, "barcode": "0123456789012"}]
     )
     st.download_button("Download CSV template", template.to_csv(index=False), "inventory_template.csv", "text/csv")
     current_inventory = inventory.list_expected()
@@ -68,20 +69,24 @@ with setup_tab:
     uploaded = st.file_uploader("Inventory CSV", type=["csv"], help="The CSV is validated before replacing the saved inventory.")
     if uploaded:
         try:
-            incoming = pd.read_csv(uploaded)
-            missing = [column for column in INVENTORY_COLUMNS if column not in incoming.columns]
+            incoming = pd.read_csv(uploaded, dtype={"sku": "string", "barcode": "string"})
+            missing = [column for column in INVENTORY_REQUIRED_COLUMNS if column not in incoming.columns]
             if missing:
                 st.error(f"CSV is missing required columns: {', '.join(missing)}")
             else:
+                if "barcode" not in incoming:
+                    incoming["barcode"] = ""
                 incoming = incoming[INVENTORY_COLUMNS].copy()
                 incoming["sku"] = incoming["sku"].astype("string").str.strip()
                 incoming["product_name"] = incoming["product_name"].astype("string").str.strip()
                 incoming["expected_zone"] = incoming["expected_zone"].astype("string").str.strip()
+                incoming["barcode"] = incoming["barcode"].fillna("").astype("string").str.strip()
                 incoming["expected_quantity"] = pd.to_numeric(incoming["expected_quantity"], errors="coerce")
                 invalid = incoming["sku"].isna() | incoming["sku"].eq("") | incoming["expected_quantity"].isna() | (incoming["expected_quantity"] < 0)
                 duplicate_skus = incoming["sku"].duplicated(keep=False)
-                if invalid.any() or duplicate_skus.any():
-                    st.error("CSV has blank SKUs, duplicate SKUs, or invalid/negative quantities. Fix these rows before importing.")
+                duplicate_barcodes = incoming["barcode"].ne("") & incoming["barcode"].duplicated(keep=False)
+                if invalid.any() or duplicate_skus.any() or duplicate_barcodes.any():
+                    st.error("CSV has blank SKUs, duplicate SKUs/barcodes, or invalid/negative quantities. Fix these rows before importing.")
                 else:
                     st.dataframe(incoming, hide_index=True, width="stretch")
                     if st.button("Save imported inventory", type="primary"):
@@ -100,7 +105,7 @@ with setup_tab:
     if not saved_inventory.empty:
         st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
-        st.info("These are expected stock records. Observed stock counts are not available yet: detections currently identify generic object classes, not warehouse SKUs.")
+        st.info("Expected stock comes from the manager's system. Camera scans can identify matching SKU barcodes when labels are visible; model-class mappings remain a fallback for site-trained models.")
     else:
         st.info("No inventory imported yet. Load the demo warehouse setup or import the company's inventory before comparing counts.")
 
@@ -126,7 +131,7 @@ with setup_tab:
         width="stretch",
     )
     st.markdown("#### Vision class to SKU mapping")
-    st.caption("Map only classes your configured model can distinguish as individual stock units. Counts stay observational and feed the inventory comparison automatically; the imported expected stock is preserved.")
+    st.caption("Optional fallback for site-trained models: map an exact class name only when it uniquely identifies a stock unit. The barcode column in inventory is preferred for SKU-level scans. Observed counts update the comparison; imported expected stock is preserved.")
     mapping_rows = [{"model_class": name, "sku": sku} for name, sku in config.get("class_sku_mapping", {}).items()]
     edited_mappings = st.data_editor(
         pd.DataFrame(mapping_rows, columns=MAPPING_COLUMNS),
@@ -181,7 +186,7 @@ with review_tab:
     st.subheader("Recorded video review")
     st.caption("Tracked movements are candidate observations. A manager reviews them before operational use.")
     st.markdown("#### Live camera scan")
-    st.caption("Connect to an RTSP/RTSPS camera for a bounded scan. Mapped, quality-gated track counts update the observed inventory comparison automatically; manager-imported expected quantities remain the baseline.")
+    st.caption("Scan a camera view that covers configured zones. Visible SKU barcodes are the preferred identifier; quality-gated model tracks are a fallback. Scans update observed counts, while manager-imported expected quantities remain the baseline.")
     configured_cameras = sorted({str(zone.get("camera_name", "")).strip() for zone in config.get("zones", []) if str(zone.get("camera_name", "")).strip()})
     live_camera = st.selectbox("Camera", configured_cameras, key="live_camera") if configured_cameras else ""
     live_source = st.text_input("RTSP camera URL", type="password", placeholder="rtsp://camera-address/stream", help="Used for this scan only; it is not saved in warehouse configuration.")
@@ -189,19 +194,24 @@ with review_tab:
     if st.button("Scan live camera and update observed counts", type="primary", disabled=not bool(live_camera and live_source)):
         camera_zones_live = [zone for zone in config.get("zones", []) if zone.get("camera_name") == live_camera]
         mapping = config.get("class_sku_mapping", {})
-        if not MODEL_PATH or not Path(MODEL_PATH).is_file():
-            st.error("Set WAREHOUSE_MODEL_PATH to a compatible Ultralytics model before scanning.")
-        elif not camera_zones_live:
+        barcode_to_sku = {str(row["barcode"]).strip(): row["sku"] for row in inventory.list_expected() if str(row.get("barcode", "")).strip()}
+        model_ready = bool(MODEL_PATH and Path(MODEL_PATH).is_file())
+        if not camera_zones_live:
             st.error("Add at least one configured zone for this camera.")
-        elif not mapping:
-            st.error("Map model classes to inventory SKUs in Warehouse setup before scanning.")
+        elif not barcode_to_sku and not (mapping and model_ready):
+            st.error("Add SKU barcodes to the manager's inventory CSV, or configure a model and map its classes to SKUs.")
         else:
             try:
-                from ultralytics import YOLO
-                with st.spinner("Reading the live stream and counting mapped tracks…"):
+                model = None
+                if model_ready:
+                    from ultralytics import YOLO
+                    model = YOLO(MODEL_PATH)
+                with st.spinner("Reading the live stream and counting mapped labels…"):
                     report = process_video(
-                        YOLO(MODEL_PATH), live_source, camera_zones_live, live_camera,
-                        class_to_sku=mapping, max_seconds=scan_seconds,
+                        model, live_source, camera_zones_live, live_camera,
+                        class_to_sku=mapping if model_ready else {},
+                        barcode_to_sku=barcode_to_sku,
+                        max_seconds=scan_seconds,
                         on_event=lambda event: events.record_candidates([event]),
                     )
                 if report.inventory_counts:
@@ -209,7 +219,10 @@ with review_tab:
                     st.success(f"Updated observed counts for {updated} mapped SKU(s). Open Inventory comparison to see the latest scan.")
                     st.dataframe(pd.DataFrame(report.inventory_counts), hide_index=True, width="stretch")
                 else:
-                    st.warning("No mapped tracks were confirmed in configured zones. Existing observations were left as they were.")
+                    st.warning("No mapped barcode or track was confirmed in configured zones. Existing observations were left as they were.")
+                if report.unknown_barcodes:
+                    st.warning("Readable barcodes missing from the manager's inventory import:")
+                    st.dataframe(pd.DataFrame(report.unknown_barcodes), hide_index=True, width="stretch")
                 st.caption(f"Processed {report.frames_processed} frames; skipped {report.frames_skipped} low-quality frames across {len(report.uncertain_segments)} uncertain segment(s).")
             except Exception as exc:
                 st.error(f"Live scan could not be completed: {exc}")
@@ -221,10 +234,27 @@ with review_tab:
         camera_names = sorted({str(zone.get("camera_name", "")).strip() for zone in config.get("zones", []) if str(zone.get("camera_name", "")).strip()})
         selected_camera = st.selectbox("Warehouse camera represented by this video", camera_names) if camera_names else None
         camera_zones = [zone for zone in config.get("zones", []) if zone.get("camera_name") == selected_camera]
+        barcode_to_sku = {str(row["barcode"]).strip(): row["sku"] for row in inventory.list_expected() if str(row.get("barcode", "")).strip()}
         if not camera_zones:
             st.warning("Configure zones and assign them to this camera before tracking zone crossings.")
+        elif barcode_to_sku and st.button("Scan saved video barcodes and update observed counts"):
+            try:
+                report = process_video(
+                    None, chosen, camera_zones, selected_camera,
+                    barcode_to_sku=barcode_to_sku,
+                )
+                if report.inventory_counts:
+                    inventory.save_vision_observations(report.inventory_counts)
+                    st.success(f"Updated observed counts for {len(report.inventory_counts)} mapped SKU(s).")
+                    st.dataframe(pd.DataFrame(report.inventory_counts), hide_index=True, width="stretch")
+                else:
+                    st.warning("No known barcode was read in the configured zones.")
+                if report.unknown_barcodes:
+                    st.dataframe(pd.DataFrame(report.unknown_barcodes), hide_index=True, width="stretch")
+            except Exception as exc:
+                st.error(f"Barcode scan could not be completed: {exc}")
         if not MODEL_PATH or not Path(MODEL_PATH).is_file():
-            st.warning("No usable detection model is configured. Video can be previewed, but detections and inventory conclusions are unavailable.")
+            st.warning("No usable detection model is configured. Barcode-only inventory scans remain available when SKU barcodes are imported.")
             st.video(str(chosen))
         else:
             try:
@@ -241,6 +271,7 @@ with review_tab:
                                 camera_zones,
                                 selected_camera,
                                 class_to_sku=config.get("class_sku_mapping", {}),
+                                barcode_to_sku={str(row["barcode"]).strip(): row["sku"] for row in inventory.list_expected() if str(row.get("barcode", "")).strip()},
                                 on_event=lambda event: observed_events.extend(
                                     events.record_candidates([event])
                                 ),

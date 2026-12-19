@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from app.tracking import parse_polygon, zone_at_point
+from app.barcodes import read_inventory_barcodes
 from app.video_sources import OpenCVVideoSource, assess_frame_quality
 
 
@@ -24,6 +25,7 @@ class ProcessingReport:
     quality_flags: dict[str, int] = field(default_factory=dict)
     uncertain_segments: list[dict] = field(default_factory=list)
     inventory_counts: list[dict] = field(default_factory=list)
+    unknown_barcodes: list[dict] = field(default_factory=list)
 
 
 def _frame_evidence(image, box, polygons, label, evidence_dir, identity):
@@ -54,7 +56,8 @@ def _display_source_name(source):
 
 def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3,
                   evidence_dir=None, on_event: Callable[[dict], None] | None = None,
-                  class_to_sku=None, max_seconds=None):
+                  class_to_sku=None, max_seconds=None, barcode_to_sku=None,
+                  barcode_frame_stride=5):
     """Process a video frame-by-frame; abstain on poor frames and retain event evidence."""
     if not 0 < confidence <= 1:
         raise ValueError("confidence must be greater than 0 and at most 1")
@@ -63,6 +66,11 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
 
     report = ProcessingReport()
     class_to_sku = {str(key): str(value).strip() for key, value in (class_to_sku or {}).items() if str(value).strip()}
+    barcode_to_sku = {str(key).strip(): str(value).strip() for key, value in (barcode_to_sku or {}).items() if str(key).strip() and str(value).strip()}
+    if barcode_frame_stride < 1:
+        raise ValueError("barcode_frame_stride must be at least one")
+    barcode_frame_counts = {}
+    unknown_barcodes = set()
     started_at = time.monotonic()
     consecutive_hits = {}
     active_zone = {}
@@ -89,7 +97,8 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                     active_zone.clear()
                     missed_frames.clear()
                     # Do not let ByteTrack associate objects across untrusted footage.
-                    model.predictor = None
+                    if model is not None:
+                        model.predictor = None
                     in_uncertain_segment = True
                 else:
                     segment = report.uncertain_segments[-1]
@@ -98,6 +107,20 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                 continue
 
             in_uncertain_segment = False
+            height, width = frame.image.shape[:2]
+            polygons = []
+            for zone in zones:
+                try:
+                    polygons.append((zone["zone_name"], parse_polygon(zone.get("polygon_normalized"), width, height)))
+                except (ValueError, KeyError):
+                    continue
+            if barcode_to_sku and frame.index % barcode_frame_stride == 0:
+                frame_counts, frame_unknown = read_inventory_barcodes(frame.image, polygons, barcode_to_sku)
+                unknown_barcodes.update(frame_unknown)
+                for key, count in frame_counts.items():
+                    barcode_frame_counts[key] = max(barcode_frame_counts.get(key, 0), count)
+            if model is None:
+                continue
             results = model.track(
                 source=frame.image,
                 persist=True,
@@ -113,14 +136,6 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                 ids = result.boxes.id.int().cpu().tolist()
                 scores = result.boxes.conf.cpu().tolist()
                 class_ids = result.boxes.cls.int().cpu().tolist()
-            height, width = result.orig_shape
-            polygons = []
-            for zone in zones:
-                try:
-                    polygons.append((zone["zone_name"], parse_polygon(zone.get("polygon_normalized"), width, height)))
-                except (ValueError, KeyError):
-                    continue
-
             seen_ids = set()
             for previous_id in missed_frames:
                 missed_frames[previous_id] += 1
@@ -204,5 +219,30 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                 "source": f"Vision scan: {_display_source_name(source)}",
                 "notes": "Manager-mapped object class; quality-gated tracked count.",
             })
+    if barcode_frame_counts:
+        barcode_skus = {sku for sku in barcode_to_sku.values()}
+        class_rows = [row for row in report.inventory_counts if row["sku"] not in barcode_skus]
+        barcode_rows = []
+        by_sku = {}
+        for (sku, zone_name), quantity in barcode_frame_counts.items():
+            if sku not in by_sku:
+                by_sku[sku] = {"zone": zone_name, "quantity": 0, "largest_zone_count": 0}
+            by_sku[sku]["quantity"] += quantity
+            if quantity > by_sku[sku]["largest_zone_count"]:
+                by_sku[sku]["zone"] = zone_name
+                by_sku[sku]["largest_zone_count"] = quantity
+        for sku, data in sorted(by_sku.items()):
+            barcode_rows.append({
+                "sku": sku,
+                "observed_zone": data["zone"],
+                "observed_quantity": data["quantity"],
+                "source": f"Barcode scan: {_display_source_name(source)}",
+                "notes": "Distinct visible barcode labels counted within configured zones.",
+            })
+        report.inventory_counts = class_rows + barcode_rows
+    report.unknown_barcodes = [
+        {"barcode": value, "zone_name": zone}
+        for value, zone in sorted(unknown_barcodes)
+    ]
 
     return report
