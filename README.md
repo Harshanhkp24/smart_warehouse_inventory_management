@@ -31,3 +31,5 @@ For development, put test videos in `data/videos/` (ignored by Git). The app pro
 - Camera detections are observations; verified inventory changes require explicit event logic.
 - Poor quality, missing models, and weak detections are surfaced as uncertainty.
 - Evidence and timestamps accompany reviewable findings.
+
+See [the system architecture](docs/architecture.md) for component boundaries and deployment direction.

@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from app.tracking import track_video
-from app import database
+from app.services import events, inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = ROOT / "data" / "videos"
@@ -50,12 +50,12 @@ with setup_tab:
         [{"sku": "SKU-001", "product_name": "Sample carton", "expected_zone": "A-01", "expected_quantity": 24}]
     )
     st.download_button("Download CSV template", template.to_csv(index=False), "inventory_template.csv", "text/csv")
-    current_inventory = database.list_inventory()
+    current_inventory = inventory.list_expected()
     if not current_inventory and not config.get("zones"):
         st.caption("Want a populated screen? Load fictional demo data to explore setup. It will not create camera observations.")
         if st.button("Load demo warehouse setup"):
             demo_inventory = pd.read_csv(ROOT / "data" / "demo_inventory.csv").to_dict("records")
-            database.replace_inventory(demo_inventory)
+            inventory.replace_expected(demo_inventory)
             config["site_name"] = "Demo Warehouse"
             config["zones"] = [
                 {"zone_name": "Receiving", "camera_name": "Demo Camera", "notes": "Demo zone", "polygon_normalized": "0.02,0.08;0.30,0.08;0.30,0.92;0.02,0.92"},
@@ -86,7 +86,7 @@ with setup_tab:
                     if st.button("Save imported inventory", type="primary"):
                         config["site_name"] = site_name.strip() or "My warehouse"
                         try:
-                            database.replace_inventory(incoming.astype(object).where(pd.notna(incoming), None).to_dict("records"))
+                            inventory.replace_expected(incoming.astype(object).where(pd.notna(incoming), None).to_dict("records"))
                         except ValueError as exc:
                             st.error(str(exc))
                             st.stop()
@@ -95,7 +95,7 @@ with setup_tab:
         except Exception as exc:
             st.error(f"Could not read this CSV: {exc}")
 
-    saved_inventory = pd.DataFrame(database.list_inventory(), columns=INVENTORY_COLUMNS)
+    saved_inventory = pd.DataFrame(inventory.list_expected(), columns=INVENTORY_COLUMNS)
     if not saved_inventory.empty:
         st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
@@ -178,7 +178,7 @@ with review_tab:
                         try:
                             observed_events = list(track_video(model, chosen, camera_zones, selected_camera))
                             if observed_events:
-                                observed_events = database.insert_events(observed_events)
+                                observed_events = events.record_candidates(observed_events)
                             status.update(label=f"Review ready: {len(observed_events)} zone-entry observations", state="complete")
                         except Exception as exc:
                             status.update(label="Video tracking could not be completed", state="error")
@@ -231,7 +231,7 @@ with review_tab:
     st.divider()
     st.subheader("Manager review queue")
     st.caption("Review decisions and notes are stored with the local event log. They do not change inventory quantities.")
-    all_events = database.list_events()
+    all_events = events.list_candidates()
     if not all_events:
         st.info("No tracked zone-entry observations yet. Process a video to create review items.")
     else:
@@ -258,7 +258,7 @@ with review_tab:
                 save_reviews = st.form_submit_button("Save review decisions", type="primary")
             if save_reviews:
                 for _, event in edited.iterrows():
-                    database.update_event_review(event["event_id"], event["review_status"], event["reviewer_note"] or "")
+                    events.review_candidate(event["event_id"], event["review_status"], event["reviewer_note"] or "")
                 st.success("Review decisions saved to SQLite.")
                 st.rerun()
         except (OSError, json.JSONDecodeError) as exc:
@@ -271,14 +271,14 @@ with comparison_tab:
         {"sku": "DEMO-BOX-001", "observed_zone": "Receiving", "observed_quantity": 10, "source": "Manual demo audit", "notes": "Example shortage"}
     ])
     st.download_button("Download observed-count CSV template", observation_template.to_csv(index=False), "observed_counts_template.csv", "text/csv")
-    current_expected = database.list_inventory()
-    current_comparison = database.inventory_comparison()
+    current_expected = inventory.list_expected()
+    current_comparison = inventory.compare_expected_to_observed()
     demo_skus = {"DEMO-BOX-001", "DEMO-BOX-002", "DEMO-BOX-003"}
     if current_expected and {row["sku"] for row in current_expected} == demo_skus and all(row["observed_quantity"] is None for row in current_comparison["items"]):
         st.caption("Demo counts are fictional and exist only to show how discrepancies appear.")
         if st.button("Load fictional demo observations"):
             demo_counts = pd.read_csv(ROOT / "data" / "demo_observed_counts.csv").to_dict("records")
-            database.replace_observations(demo_counts)
+            inventory.replace_observed(demo_counts)
             st.rerun()
     uploaded_counts = st.file_uploader("Audited observed-count CSV", type=["csv"], key="observed_counts_csv", help="Required columns: sku, observed_zone, observed_quantity, source; optional: notes.")
     if uploaded_counts:
@@ -305,13 +305,13 @@ with comparison_tab:
                 else:
                     st.dataframe(observed, hide_index=True, width="stretch", alt="Audited observed quantities ready to compare with expected stock")
                     if st.button("Save observed-count snapshot", type="primary"):
-                        count = database.replace_observations(observed.astype(object).where(pd.notna(observed), None).to_dict("records"))
+                        count = inventory.replace_observed(observed.astype(object).where(pd.notna(observed), None).to_dict("records"))
                         st.success(f"Saved {count} observed SKU counts. This replaces the previous observation snapshot.")
                         st.rerun()
         except Exception as exc:
             st.error(f"Could not read this CSV: {exc}")
 
-    comparison = database.inventory_comparison()
+    comparison = inventory.compare_expected_to_observed()
     if not comparison["items"]:
         st.info("Import expected inventory first; then import audited observed counts to see shortages, overages, and zone mismatches.")
     else:

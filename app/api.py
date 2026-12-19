@@ -3,7 +3,7 @@
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from app import database
+from app.services import events, inventory
 
 app = FastAPI(title="Smart Warehouse Inventory API", version="0.1.0")
 
@@ -43,13 +43,13 @@ def health():
 
 @app.get("/inventory")
 def get_inventory():
-    return database.list_inventory()
+    return inventory.list_expected()
 
 
 @app.put("/inventory")
 def put_inventory(request: InventoryImport):
     try:
-        count = database.replace_inventory([item.model_dump() for item in request.items])
+        count = inventory.replace_expected([item.model_dump() for item in request.items])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"saved": count}
@@ -57,13 +57,13 @@ def put_inventory(request: InventoryImport):
 
 @app.get("/inventory/comparison")
 def get_inventory_comparison():
-    return database.inventory_comparison()
+    return inventory.compare_expected_to_observed()
 
 
 @app.put("/inventory/observations")
 def put_inventory_observations(request: ObservationImport):
     try:
-        count = database.replace_observations([item.model_dump() for item in request.items])
+        count = inventory.replace_observed([item.model_dump() for item in request.items])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"saved": count}
@@ -71,16 +71,13 @@ def put_inventory_observations(request: ObservationImport):
 
 @app.get("/events")
 def get_events(status: str | None = None):
-    events = database.list_events()
-    if status:
-        events = [event for event in events if event.get("review_status") == status]
-    return events
+    return events.list_candidates(status)
 
 
 @app.patch("/events/{event_id}/review")
 def review_event(event_id: str, request: ReviewUpdate):
     try:
-        updated = database.update_event_review(event_id, request.status, request.note)
+        updated = events.review_candidate(event_id, request.status, request.note)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not updated:
