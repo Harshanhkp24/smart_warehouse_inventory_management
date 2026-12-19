@@ -40,7 +40,7 @@ setup_tab, review_tab = st.tabs(["Warehouse setup", "Video review"])
 
 with setup_tab:
     st.subheader("Configure this warehouse")
-    st.caption("Inventory and zone configuration is saved locally in data/site_config.json.")
+    st.caption("Inventory is stored in local SQLite; site name and camera zones are stored in data/site_config.json.")
     site_name = st.text_input("Warehouse name", value=config.get("site_name", "My warehouse"))
 
     st.markdown("#### Inventory")
@@ -49,6 +49,20 @@ with setup_tab:
         [{"sku": "SKU-001", "product_name": "Sample carton", "expected_zone": "A-01", "expected_quantity": 24}]
     )
     st.download_button("Download CSV template", template.to_csv(index=False), "inventory_template.csv", "text/csv")
+    current_inventory = database.list_inventory()
+    if not current_inventory and not config.get("zones"):
+        st.caption("Want a populated screen? Load fictional demo data to explore setup. It will not create camera observations.")
+        if st.button("Load demo warehouse setup"):
+            demo_inventory = pd.read_csv(ROOT / "data" / "demo_inventory.csv").to_dict("records")
+            database.replace_inventory(demo_inventory)
+            config["site_name"] = "Demo Warehouse"
+            config["zones"] = [
+                {"zone_name": "Receiving", "camera_name": "Demo Camera", "notes": "Demo zone", "polygon_normalized": "0.02,0.08;0.30,0.08;0.30,0.92;0.02,0.92"},
+                {"zone_name": "Storage A", "camera_name": "Demo Camera", "notes": "Demo zone", "polygon_normalized": "0.36,0.08;0.68,0.08;0.68,0.92;0.36,0.92"},
+                {"zone_name": "Dispatch", "camera_name": "Demo Camera", "notes": "Demo zone", "polygon_normalized": "0.74,0.08;0.98,0.08;0.98,0.92;0.74,0.92"},
+            ]
+            save_config(config)
+            st.rerun()
     uploaded = st.file_uploader("Inventory CSV", type=["csv"], help="The CSV is validated before replacing the saved inventory.")
     if uploaded:
         try:
@@ -84,6 +98,7 @@ with setup_tab:
     if not saved_inventory.empty:
         st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
+        st.info("These are expected stock records. Observed stock counts are not available yet: detections currently identify generic object classes, not warehouse SKUs.")
     else:
         st.info("No inventory imported yet. Camera observations will not be compared against stock expectations.")
 
