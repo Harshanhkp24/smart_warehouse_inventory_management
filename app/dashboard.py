@@ -11,7 +11,7 @@ VIDEO_DIR = ROOT / "data" / "videos"
 CONFIG_PATH = ROOT / "data" / "site_config.json"
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
-ZONE_COLUMNS = ["zone_name", "camera_name", "notes"]
+ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
 
 
 def load_config():
@@ -84,6 +84,8 @@ with setup_tab:
     st.markdown("#### Zones and camera mapping")
     st.write("List the warehouse zones and the camera that covers each one. These definitions are configuration, not vision detections.")
     zones = pd.DataFrame(config.get("zones", []), columns=ZONE_COLUMNS)
+    if "polygon_normalized" not in zones:
+        zones["polygon_normalized"] = ""
     edited_zones = st.data_editor(
         zones,
         key="zone_editor",
@@ -92,6 +94,10 @@ with setup_tab:
             "zone_name": st.column_config.TextColumn("Zone name", required=True),
             "camera_name": st.column_config.TextColumn("Camera name", required=True),
             "notes": st.column_config.TextColumn("Notes"),
+            "polygon_normalized": st.column_config.TextColumn(
+                "Polygon (normalized x,y points)",
+                help="Enter at least 3 x,y points between 0 and 1, separated by semicolons; e.g. 0.10,0.20;0.55,0.20;0.55,0.80;0.10,0.80",
+            ),
         },
         hide_index=True,
         width="stretch",
@@ -104,6 +110,20 @@ with setup_tab:
         elif names.duplicated().any():
             st.error("Zone names must be unique within this warehouse.")
         else:
+            invalid_polygons = []
+            for row_index, value in edited_zones["polygon_normalized"].fillna("").items():
+                value = str(value).strip()
+                if not value:
+                    continue
+                try:
+                    points = [tuple(float(axis.strip()) for axis in point.split(",")) for point in value.split(";")]
+                    if len(points) < 3 or any(len(point) != 2 or any(axis < 0 or axis > 1 for axis in point) for point in points):
+                        raise ValueError
+                except ValueError:
+                    invalid_polygons.append(str(names.iloc[row_index]))
+            if invalid_polygons:
+                st.error(f"Invalid normalized polygon for: {', '.join(invalid_polygons)}. Use 3+ x,y points between 0 and 1.")
+                st.stop()
             config["site_name"] = site_name.strip() or "My warehouse"
             config["zones"] = edited_zones.fillna("").to_dict("records")
             save_config(config)
@@ -141,7 +161,19 @@ with review_tab:
                         st.error("Could not read this frame. Check the source video quality or encoding.")
                     else:
                         result = model.predict(frame, verbose=False)[0]
-                        st.image(cv2.cvtColor(result.plot(), cv2.COLOR_BGR2RGB), caption=f"Frame {frame_no}", width="stretch", alt="Selected video frame annotated with model detections")
+                        canvas = result.plot()
+                        applicable_zones = [zone for zone in config.get("zones", []) if zone.get("camera_name") == chosen.stem or zone.get("camera_name") == chosen.name]
+                        for zone in applicable_zones:
+                            raw_points = str(zone.get("polygon_normalized", "")).strip()
+                            if not raw_points:
+                                continue
+                            try:
+                                points = [(round(float(x) * canvas.shape[1]), round(float(y) * canvas.shape[0])) for x, y in (point.split(",") for point in raw_points.split(";"))]
+                                cv2.polylines(canvas, [__import__("numpy").array(points, dtype="int32")], True, (255, 180, 0), 2)
+                                cv2.putText(canvas, str(zone["zone_name"]), points[0], cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 180, 0), 2)
+                            except (ValueError, KeyError):
+                                continue
+                        st.image(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB), caption=f"Frame {frame_no}", width="stretch", alt="Selected video frame with detections and configured zone overlays")
                         if result.boxes is None or len(result.boxes) == 0:
                             st.info("No objects detected in this frame. A single frame is not enough to conclude that inventory is missing.")
                         else:
