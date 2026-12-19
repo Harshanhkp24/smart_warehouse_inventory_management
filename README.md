@@ -4,7 +4,7 @@ A warehouse-specific monitoring system that compares camera observations with si
 
 ## First milestone
 
-This branch lays the foundation for a video review application. Initial scope: load a local video, run package detection when a YOLO model is configured, and expose a review dashboard. Inventory imports, zone rules, event history, API, and deployment will be added in separate feature branches.
+The app supports importing a warehouse inventory CSV and configuring zones with camera names. Configuration is saved locally to `data/site_config.json`, which is excluded from Git. It also supports local video review, with YOLO detections when a model is configured. Tracking events, inventory reconciliation, API, and deployment will be added in separate feature branches.
 
 ## Run locally
 
@@ -15,7 +15,7 @@ pip install -r requirements.txt
 streamlit run app/dashboard.py
 ```
 
-Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable detections. Without it, the dashboard clearly reports that detections are unavailable; it does not pretend to have analyzed the footage.
+Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable detections. Without it, the dashboard clearly reports that detections are unavailable; it does not pretend to have analyzed the footage. Use the dashboard's CSV template for inventory import.
 
 ## Video handling
 
