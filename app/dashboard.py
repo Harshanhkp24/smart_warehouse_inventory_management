@@ -6,9 +6,12 @@ import cv2
 import pandas as pd
 import streamlit as st
 
+from app.tracking import track_video
+
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = ROOT / "data" / "videos"
 CONFIG_PATH = ROOT / "data" / "site_config.json"
+EVENTS_PATH = ROOT / "data" / "movement_events.jsonl"
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
@@ -137,6 +140,11 @@ with review_tab:
         st.info("Add an MP4, MOV, AVI, or MKV file to `data/videos/`. Video files are excluded from Git.")
     else:
         chosen = st.selectbox("Recorded video", candidates, format_func=lambda p: p.name)
+        camera_names = sorted({str(zone.get("camera_name", "")).strip() for zone in config.get("zones", []) if str(zone.get("camera_name", "")).strip()})
+        selected_camera = st.selectbox("Warehouse camera represented by this video", camera_names) if camera_names else None
+        camera_zones = [zone for zone in config.get("zones", []) if zone.get("camera_name") == selected_camera]
+        if not camera_zones:
+            st.warning("Configure zones and assign them to this camera before tracking zone crossings.")
         if not MODEL_PATH or not Path(MODEL_PATH).is_file():
             st.warning("No usable detection model is configured. Video can be previewed, but detections and inventory conclusions are unavailable.")
             st.video(str(chosen))
@@ -145,6 +153,39 @@ with review_tab:
                 from ultralytics import YOLO
 
                 model = YOLO(MODEL_PATH)
+                if camera_zones and st.button("Track video and review zone entries", type="primary"):
+                    event_file = EVENTS_PATH
+                    event_file.parent.mkdir(parents=True, exist_ok=True)
+                    observed_events = []
+                    with st.status("Processing video sequentially with ByteTrack…", expanded=True) as status:
+                        try:
+                            observed_events = list(track_video(model, chosen, camera_zones, selected_camera))
+                            if observed_events:
+                                existing = []
+                                if event_file.exists():
+                                    with event_file.open(encoding="utf-8") as stream:
+                                        existing = [json.loads(line) for line in stream if line.strip()]
+                                keys = {
+                                    (event.get("video_name"), event.get("camera_name"), event.get("track_id"), event.get("video_frame"), event.get("zone_name"))
+                                    for event in existing
+                                }
+                                observed_events = [
+                                    event for event in observed_events
+                                    if (event.get("video_name"), event.get("camera_name"), event.get("track_id"), event.get("video_frame"), event.get("zone_name")) not in keys
+                                ]
+                                with event_file.open("a", encoding="utf-8") as stream:
+                                    for event in observed_events:
+                                        stream.write(json.dumps(event) + "\n")
+                            status.update(label=f"Review ready: {len(observed_events)} zone-entry observations", state="complete")
+                        except Exception as exc:
+                            status.update(label="Video tracking could not be completed", state="error")
+                            st.error(str(exc))
+                    if observed_events:
+                        st.dataframe(pd.DataFrame(observed_events), hide_index=True, width="stretch", alt="Tracked objects entering configured warehouse zones; all events require review")
+                        st.download_button("Download this review as CSV", pd.DataFrame(observed_events).to_csv(index=False), "zone_entry_review.csv", "text/csv")
+                        st.warning("These are candidate movement observations. Track IDs can change after occlusion; all events require review and do not adjust inventory.")
+                    else:
+                        st.info("No sustained zone entries were observed. This does not prove inventory is missing.")
                 cap = cv2.VideoCapture(str(chosen))
                 if not cap.isOpened():
                     st.error("The selected video could not be opened.")
@@ -162,7 +203,7 @@ with review_tab:
                     else:
                         result = model.predict(frame, verbose=False)[0]
                         canvas = result.plot()
-                        applicable_zones = [zone for zone in config.get("zones", []) if zone.get("camera_name") == chosen.stem or zone.get("camera_name") == chosen.name]
+                        applicable_zones = camera_zones
                         for zone in applicable_zones:
                             raw_points = str(zone.get("polygon_normalized", "")).strip()
                             if not raw_points:
@@ -180,6 +221,6 @@ with review_tab:
                             rows = [{"Class": result.names.get(int(box.cls.item()), str(int(box.cls.item()))), "Confidence": round(float(box.conf.item()), 3)} for box in result.boxes]
                             st.subheader("Frame observations")
                             st.dataframe(rows, width="stretch", hide_index=True)
-                            st.caption("Detections are model observations only. Zone transitions, inventory reconciliation, and manager review are not implemented yet.")
+                            st.caption("Frame detections are model observations. Run sequential tracking to create candidate zone entries for review.")
             except Exception as exc:
                 st.error(f"Could not load the configured model or analyze this frame: {exc}")
