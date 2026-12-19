@@ -37,6 +37,8 @@ Original footage should remain in an access-controlled video store or the site's
 
 During sequential processing, every decoded frame is checked for minimum resolution, sharpness, and exposure. Poor-quality frames are excluded from detection. The worker resets its tracker association state at the start of an uncertain section, records the affected frame range and quality flags, then starts fresh when usable frames resume. This prevents it from associating objects across an untrusted video gap. Track continuity can still fail during normal occlusion, so a human reviews each candidate.
 
+The dashboard can run a bounded RTSP(S) scan for a configured camera. A manager maps exact model class names to imported SKUs. Only stable tracks in that camera's configured zones contribute to observed counts; those observations update the comparison snapshot, while expected inventory remains unchanged. A scan does not infer zero for SKUs it did not see, because the camera may not cover every location. This is suitable only when the selected model class uniquely represents the mapped SKU; visually similar SKUs require a SKU-capable model or barcode/label reader.
+
 ## Current verification boundary
 
 Inventory comparison currently consumes audited SKU counts. The generic detector does not recognize warehouse-specific SKUs, so the camera pipeline does not generate those counts yet. Camera-to-SKU identification requires a barcode/label reader or a validated site-specific model and labeled footage.

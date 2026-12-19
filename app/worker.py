@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import os
+import time
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -22,6 +23,7 @@ class ProcessingReport:
     frames_skipped: int = 0
     quality_flags: dict[str, int] = field(default_factory=dict)
     uncertain_segments: list[dict] = field(default_factory=list)
+    inventory_counts: list[dict] = field(default_factory=list)
 
 
 def _frame_evidence(image, box, polygons, label, evidence_dir, identity):
@@ -51,7 +53,8 @@ def _display_source_name(source):
 
 
 def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3,
-                  evidence_dir=None, on_event: Callable[[dict], None] | None = None):
+                  evidence_dir=None, on_event: Callable[[dict], None] | None = None,
+                  class_to_sku=None, max_seconds=None):
     """Process a video frame-by-frame; abstain on poor frames and retain event evidence."""
     if not 0 < confidence <= 1:
         raise ValueError("confidence must be greater than 0 and at most 1")
@@ -59,12 +62,17 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
         raise ValueError("min_hits must be at least one")
 
     report = ProcessingReport()
+    class_to_sku = {str(key): str(value).strip() for key, value in (class_to_sku or {}).items() if str(value).strip()}
+    started_at = time.monotonic()
     consecutive_hits = {}
     active_zone = {}
     missed_frames = {}
+    track_classes = {}
     in_uncertain_segment = False
     with OpenCVVideoSource(source) as video:
         for frame in video:
+            if max_seconds is not None and time.monotonic() - started_at >= max_seconds:
+                break
             report.frames_processed += 1
             quality = assess_frame_quality(frame.image)
             if not quality["usable"]:
@@ -122,6 +130,7 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                 track_id = int(track_id)
                 seen_ids.add(track_id)
                 missed_frames[track_id] = 0
+                track_classes[track_id] = str(result.names.get(int(class_id), str(class_id)))
                 consecutive_hits[track_id] = consecutive_hits.get(track_id, 0) + 1
                 if consecutive_hits[track_id] < min_hits:
                     continue
@@ -166,5 +175,34 @@ def process_video(model, source, zones, camera_name, confidence=0.45, min_hits=3
                     missed_frames.pop(stale_id, None)
                     consecutive_hits.pop(stale_id, None)
                     active_zone.pop(stale_id, None)
+                    track_classes.pop(stale_id, None)
+
+    if class_to_sku:
+        tallies = {}
+        for track_id, zone_name in active_zone.items():
+            if missed_frames.get(track_id, 0) > 0:
+                continue
+            class_name = track_classes.get(track_id, "")
+            sku = class_to_sku.get(class_name)
+            if sku:
+                key = (sku, zone_name)
+                tallies[key] = tallies.get(key, 0) + 1
+        by_sku = {}
+        for (sku, zone_name), quantity in tallies.items():
+            if sku not in by_sku:
+                by_sku[sku] = {"zone": zone_name, "quantity": 0, "largest_zone_count": 0}
+            by_sku[sku]["quantity"] += quantity
+            if quantity > by_sku[sku]["largest_zone_count"]:
+                by_sku[sku]["zone"] = zone_name
+                by_sku[sku]["largest_zone_count"] = quantity
+        report.inventory_counts = []
+        for sku, data in sorted(by_sku.items()):
+            report.inventory_counts.append({
+                "sku": sku,
+                "observed_zone": data["zone"],
+                "observed_quantity": data["quantity"],
+                "source": f"Vision scan: {_display_source_name(source)}",
+                "notes": "Manager-mapped object class; quality-gated tracked count.",
+            })
 
     return report

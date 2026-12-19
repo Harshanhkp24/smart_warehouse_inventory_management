@@ -15,6 +15,7 @@ CONFIG_PATH = Path(os.getenv("WAREHOUSE_CONFIG_PATH", ROOT / "data" / "site_conf
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
+MAPPING_COLUMNS = ["model_class", "sku"]
 OBSERVATION_COLUMNS = ["sku", "observed_zone", "observed_quantity", "source", "notes"]
 
 
@@ -124,6 +125,20 @@ with setup_tab:
         hide_index=True,
         width="stretch",
     )
+    st.markdown("#### Vision class to SKU mapping")
+    st.caption("Map only classes your configured model can distinguish as individual stock units. Counts stay observational and feed the inventory comparison automatically; the imported expected stock is preserved.")
+    mapping_rows = [{"model_class": name, "sku": sku} for name, sku in config.get("class_sku_mapping", {}).items()]
+    edited_mappings = st.data_editor(
+        pd.DataFrame(mapping_rows, columns=MAPPING_COLUMNS),
+        key="vision_sku_mapping",
+        num_rows="dynamic",
+        column_config={
+            "model_class": st.column_config.TextColumn("Model class (exact name)", required=True),
+            "sku": st.column_config.SelectboxColumn("Inventory SKU", options=[row["sku"] for row in current_inventory], required=True),
+        },
+        hide_index=True,
+        width="stretch",
+    )
     if st.button("Save warehouse setup"):
         names = edited_zones["zone_name"].fillna("").astype(str).str.strip()
         cameras = edited_zones["camera_name"].fillna("").astype(str).str.strip()
@@ -148,12 +163,56 @@ with setup_tab:
                 st.stop()
             config["site_name"] = site_name.strip() or "My warehouse"
             config["zones"] = edited_zones.fillna("").to_dict("records")
+            mappings = edited_mappings.fillna("").to_dict("records")
+            mapping_names = [str(row["model_class"]).strip() for row in mappings]
+            mapping_skus = [str(row["sku"]).strip() for row in mappings]
+            if any(not name or not sku for name, sku in zip(mapping_names, mapping_skus)) or len(set(mapping_names)) != len(mapping_names):
+                st.error("Vision mappings need a unique model class and an inventory SKU in every row.")
+                st.stop()
+            valid_skus = {row["sku"] for row in current_inventory}
+            if any(sku not in valid_skus for sku in mapping_skus):
+                st.error("Every mapped SKU must exist in the imported inventory.")
+                st.stop()
+            config["class_sku_mapping"] = dict(zip(mapping_names, mapping_skus))
             save_config(config)
             st.success("Warehouse name and zones saved.")
 
 with review_tab:
     st.subheader("Recorded video review")
     st.caption("Tracked movements are candidate observations. A manager reviews them before operational use.")
+    st.markdown("#### Live camera scan")
+    st.caption("Connect to an RTSP/RTSPS camera for a bounded scan. Mapped, quality-gated track counts update the observed inventory comparison automatically; manager-imported expected quantities remain the baseline.")
+    configured_cameras = sorted({str(zone.get("camera_name", "")).strip() for zone in config.get("zones", []) if str(zone.get("camera_name", "")).strip()})
+    live_camera = st.selectbox("Camera", configured_cameras, key="live_camera") if configured_cameras else ""
+    live_source = st.text_input("RTSP camera URL", type="password", placeholder="rtsp://camera-address/stream", help="Used for this scan only; it is not saved in warehouse configuration.")
+    scan_seconds = st.slider("Scan duration (seconds)", 5, 60, 15)
+    if st.button("Scan live camera and update observed counts", type="primary", disabled=not bool(live_camera and live_source)):
+        camera_zones_live = [zone for zone in config.get("zones", []) if zone.get("camera_name") == live_camera]
+        mapping = config.get("class_sku_mapping", {})
+        if not MODEL_PATH or not Path(MODEL_PATH).is_file():
+            st.error("Set WAREHOUSE_MODEL_PATH to a compatible Ultralytics model before scanning.")
+        elif not camera_zones_live:
+            st.error("Add at least one configured zone for this camera.")
+        elif not mapping:
+            st.error("Map model classes to inventory SKUs in Warehouse setup before scanning.")
+        else:
+            try:
+                from ultralytics import YOLO
+                with st.spinner("Reading the live stream and counting mapped tracks…"):
+                    report = process_video(
+                        YOLO(MODEL_PATH), live_source, camera_zones_live, live_camera,
+                        class_to_sku=mapping, max_seconds=scan_seconds,
+                        on_event=lambda event: events.record_candidates([event]),
+                    )
+                if report.inventory_counts:
+                    updated = inventory.save_vision_observations(report.inventory_counts)
+                    st.success(f"Updated observed counts for {updated} mapped SKU(s). Open Inventory comparison to see the latest scan.")
+                    st.dataframe(pd.DataFrame(report.inventory_counts), hide_index=True, width="stretch")
+                else:
+                    st.warning("No mapped tracks were confirmed in configured zones. Existing observations were left as they were.")
+                st.caption(f"Processed {report.frames_processed} frames; skipped {report.frames_skipped} low-quality frames across {len(report.uncertain_segments)} uncertain segment(s).")
+            except Exception as exc:
+                st.error(f"Live scan could not be completed: {exc}")
     candidates = sorted(p for p in VIDEO_DIR.glob("*") if p.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv"})
     if not candidates:
         st.info("Add an MP4, MOV, AVI, or MKV file to `data/videos/`. Video files are excluded from Git.")
@@ -181,6 +240,7 @@ with review_tab:
                                 chosen,
                                 camera_zones,
                                 selected_camera,
+                                class_to_sku=config.get("class_sku_mapping", {}),
                                 on_event=lambda event: observed_events.extend(
                                     events.record_candidates([event])
                                 ),
@@ -190,6 +250,9 @@ with review_tab:
                                 f"skipped {report.frames_skipped} for quality across "
                                 f"{len(report.uncertain_segments)} uncertain segment(s)."
                             )
+                            if report.inventory_counts:
+                                updated = inventory.save_vision_observations(report.inventory_counts)
+                                st.success(f"Updated observed counts for {updated} mapped SKU(s).")
                             if report.quality_flags:
                                 st.caption("Quality flags: " + ", ".join(
                                     f"{flag} ({count})" for flag, count in sorted(report.quality_flags.items())
@@ -206,7 +269,7 @@ with review_tab:
                     if observed_events:
                         st.dataframe(pd.DataFrame(observed_events), hide_index=True, width="stretch", alt="Tracked objects entering configured warehouse zones; all events require review")
                         st.download_button("Download this review as CSV", pd.DataFrame(observed_events).to_csv(index=False), "zone_entry_review.csv", "text/csv")
-                        st.warning("These are candidate movement observations. Track IDs can change after occlusion; all events require review and do not adjust inventory.")
+                        st.warning("Movement events remain review candidates. Inventory comparison updates only from manager-configured SKU mappings and quality-gated tracked counts.")
                     else:
                         st.info("No sustained zone entries were observed. This does not prove inventory is missing.")
                 cap = cv2.VideoCapture(str(chosen))

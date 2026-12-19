@@ -72,6 +72,32 @@ def replace_observations(items):
     return len(normalized)
 
 
+def upsert_vision_observations(items):
+    """Update only SKUs visible to a quality-gated camera scan."""
+    normalized = []
+    timestamp = datetime.now(timezone.utc).isoformat()
+    seen = set()
+    for item in items:
+        sku = str(item.get("sku", "")).strip()
+        zone = str(item.get("observed_zone", "")).strip()
+        quantity = item.get("observed_quantity")
+        if not sku or sku in seen or not zone:
+            raise ValueError("Each vision observation needs a unique SKU and observed zone")
+        if isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or int(quantity) != quantity or quantity < 0:
+            raise ValueError(f"Observed quantity for {sku} must be a non-negative whole number")
+        seen.add(sku)
+        normalized.append((sku, zone, int(quantity), str(item.get("source", "Vision scan")), str(item.get("notes", "")), timestamp))
+    with connect() as db:
+        db.executemany("""
+            INSERT INTO inventory_observations(sku, observed_zone, observed_quantity, source, notes, observed_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(sku) DO UPDATE SET observed_zone=excluded.observed_zone,
+                observed_quantity=excluded.observed_quantity, source=excluded.source,
+                notes=excluded.notes, observed_at=excluded.observed_at
+        """, normalized)
+    return len(normalized)
+
+
 def inventory_comparison():
     with connect() as db:
         expected = [dict(row) for row in db.execute("""
