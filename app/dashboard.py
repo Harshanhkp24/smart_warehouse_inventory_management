@@ -15,6 +15,7 @@ CONFIG_PATH = ROOT / "data" / "site_config.json"
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
+OBSERVATION_COLUMNS = ["sku", "observed_zone", "observed_quantity", "source", "notes"]
 
 
 def load_config():
@@ -36,7 +37,7 @@ st.title("Warehouse Vision")
 st.caption("Site-specific inventory setup and cautious camera review")
 
 config = load_config()
-setup_tab, review_tab = st.tabs(["Warehouse setup", "Video review"])
+setup_tab, review_tab, comparison_tab = st.tabs(["Warehouse setup", "Video review", "Inventory comparison"])
 
 with setup_tab:
     st.subheader("Configure this warehouse")
@@ -100,7 +101,7 @@ with setup_tab:
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
         st.info("These are expected stock records. Observed stock counts are not available yet: detections currently identify generic object classes, not warehouse SKUs.")
     else:
-        st.info("No inventory imported yet. Camera observations will not be compared against stock expectations.")
+        st.info("No inventory imported yet. Load the demo warehouse setup or import the company's inventory before comparing counts.")
 
     st.markdown("#### Zones and camera mapping")
     st.write("List the warehouse zones and the camera that covers each one. These definitions are configuration, not vision detections.")
@@ -262,3 +263,69 @@ with review_tab:
                 st.rerun()
         except (OSError, json.JSONDecodeError) as exc:
             st.error(f"Could not load the review queue: {exc}")
+
+with comparison_tab:
+    st.subheader("Expected vs observed inventory")
+    st.caption("The comparison uses SKU counts from an audited observation import. Generic camera detections do not identify SKUs, so they never populate this report automatically.")
+    observation_template = pd.DataFrame([
+        {"sku": "DEMO-BOX-001", "observed_zone": "Receiving", "observed_quantity": 10, "source": "Manual demo audit", "notes": "Example shortage"}
+    ])
+    st.download_button("Download observed-count CSV template", observation_template.to_csv(index=False), "observed_counts_template.csv", "text/csv")
+    current_expected = database.list_inventory()
+    current_comparison = database.inventory_comparison()
+    demo_skus = {"DEMO-BOX-001", "DEMO-BOX-002", "DEMO-BOX-003"}
+    if current_expected and {row["sku"] for row in current_expected} == demo_skus and all(row["observed_quantity"] is None for row in current_comparison["items"]):
+        st.caption("Demo counts are fictional and exist only to show how discrepancies appear.")
+        if st.button("Load fictional demo observations"):
+            demo_counts = pd.read_csv(ROOT / "data" / "demo_observed_counts.csv").to_dict("records")
+            database.replace_observations(demo_counts)
+            st.rerun()
+    uploaded_counts = st.file_uploader("Audited observed-count CSV", type=["csv"], key="observed_counts_csv", help="Required columns: sku, observed_zone, observed_quantity, source; optional: notes.")
+    if uploaded_counts:
+        try:
+            observed = pd.read_csv(uploaded_counts)
+            missing = [column for column in OBSERVATION_COLUMNS[:-1] if column not in observed.columns]
+            if missing:
+                st.error(f"CSV is missing required columns: {', '.join(missing)}")
+            else:
+                if "notes" not in observed:
+                    observed["notes"] = ""
+                observed = observed[OBSERVATION_COLUMNS].copy()
+                for column in ["sku", "observed_zone", "source", "notes"]:
+                    observed[column] = observed[column].fillna("").astype(str).str.strip()
+                observed["observed_quantity"] = pd.to_numeric(observed["observed_quantity"], errors="coerce")
+                invalid = (
+                    observed["sku"].eq("") | observed["observed_zone"].eq("") | observed["source"].eq("")
+                    | observed["observed_quantity"].isna() | (observed["observed_quantity"] < 0)
+                    | (observed["observed_quantity"] % 1 != 0)
+                )
+                duplicates = observed["sku"].duplicated(keep=False)
+                if invalid.any() or duplicates.any():
+                    st.error("Fix blank required fields, duplicate SKUs, and invalid or negative quantities before importing.")
+                else:
+                    st.dataframe(observed, hide_index=True, width="stretch", alt="Audited observed quantities ready to compare with expected stock")
+                    if st.button("Save observed-count snapshot", type="primary"):
+                        count = database.replace_observations(observed.astype(object).where(pd.notna(observed), None).to_dict("records"))
+                        st.success(f"Saved {count} observed SKU counts. This replaces the previous observation snapshot.")
+                        st.rerun()
+        except Exception as exc:
+            st.error(f"Could not read this CSV: {exc}")
+
+    comparison = database.inventory_comparison()
+    if not comparison["items"]:
+        st.info("Import expected inventory first; then import audited observed counts to see shortages, overages, and zone mismatches.")
+    else:
+        compared = pd.DataFrame(comparison["items"])
+        not_observed = int((compared["status"] == "not observed").sum())
+        findings = int((~compared["status"].isin(["matched", "not observed"])).sum())
+        metric_cols = st.columns(3)
+        metric_cols[0].metric("SKUs in inventory", len(compared))
+        metric_cols[1].metric("Mismatches", findings)
+        metric_cols[2].metric("Not observed", not_observed)
+        display_columns = ["sku", "product_name", "expected_zone", "expected_quantity", "observed_zone", "observed_quantity", "variance", "status", "source", "notes"]
+        st.dataframe(compared[display_columns], hide_index=True, width="stretch", alt="Expected inventory compared with the latest audited observations by SKU and zone")
+        if comparison["unknown_skus"]:
+            st.warning("The observation import contains SKUs that are absent from expected inventory.")
+            st.dataframe(pd.DataFrame(comparison["unknown_skus"]), hide_index=True, width="stretch", alt="Observed SKU codes that were not found in expected inventory")
+        if not_observed:
+            st.caption("A missing observation means the SKU was not included in the submitted count; it is not automatically treated as zero stock.")

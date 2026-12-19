@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parents[1] / "data" / "warehouse.db"
@@ -32,11 +33,73 @@ def initialize():
             reviewer_note TEXT NOT NULL DEFAULT '',
             payload TEXT NOT NULL
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS inventory_observations (
+            sku TEXT PRIMARY KEY,
+            observed_zone TEXT NOT NULL,
+            observed_quantity INTEGER NOT NULL CHECK(observed_quantity >= 0),
+            source TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            observed_at TEXT NOT NULL
+        )""")
 
 
 def list_inventory():
     with connect() as db:
         return [dict(row) for row in db.execute("SELECT * FROM inventory ORDER BY sku")]
+
+
+def replace_observations(items):
+    normalized = []
+    seen = set()
+    timestamp = datetime.now(timezone.utc).isoformat()
+    for item in items:
+        sku = str(item.get("sku", "")).strip()
+        zone = str(item.get("observed_zone", "")).strip()
+        source = str(item.get("source", "")).strip()
+        notes = str(item.get("notes", "")).strip()
+        quantity = item.get("observed_quantity")
+        if not sku or sku in seen or not zone or not source:
+            raise ValueError("Each observation needs a unique SKU, observed zone, and source")
+        if isinstance(quantity, bool) or not isinstance(quantity, (int, float)) or int(quantity) != quantity or quantity < 0:
+            raise ValueError(f"Observed quantity for {sku} must be a non-negative whole number")
+        seen.add(sku)
+        normalized.append((sku, zone, int(quantity), source, notes, timestamp))
+    with connect() as db:
+        db.execute("BEGIN")
+        db.execute("DELETE FROM inventory_observations")
+        db.executemany("INSERT INTO inventory_observations VALUES (?, ?, ?, ?, ?, ?)", normalized)
+    return len(normalized)
+
+
+def inventory_comparison():
+    with connect() as db:
+        expected = [dict(row) for row in db.execute("""
+            SELECT i.sku, i.product_name, i.expected_zone, i.expected_quantity,
+                   o.observed_zone, o.observed_quantity, o.source, o.notes, o.observed_at
+            FROM inventory i LEFT JOIN inventory_observations o ON i.sku = o.sku
+            ORDER BY i.sku
+        """)]
+        unknown = [dict(row) for row in db.execute("""
+            SELECT o.sku, o.observed_zone, o.observed_quantity, o.source, o.notes, o.observed_at
+            FROM inventory_observations o LEFT JOIN inventory i ON o.sku = i.sku
+            WHERE i.sku IS NULL ORDER BY o.sku
+        """)]
+    for row in expected:
+        observed = row["observed_quantity"]
+        if observed is None:
+            row["variance"] = None
+            row["status"] = "not observed"
+        else:
+            row["variance"] = observed - row["expected_quantity"]
+            flags = []
+            if row["observed_zone"] != row["expected_zone"]:
+                flags.append("wrong zone")
+            if row["variance"] < 0:
+                flags.append("shortage")
+            elif row["variance"] > 0:
+                flags.append("overage")
+            row["status"] = " + ".join(flags) if flags else "matched"
+    return {"items": expected, "unknown_skus": unknown}
 
 
 def replace_inventory(items):

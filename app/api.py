@@ -19,6 +19,18 @@ class InventoryImport(BaseModel):
     items: list[InventoryItem]
 
 
+class InventoryObservation(BaseModel):
+    sku: str = Field(min_length=1)
+    observed_zone: str = Field(min_length=1)
+    observed_quantity: int = Field(ge=0)
+    source: str = Field(min_length=1)
+    notes: str = ""
+
+
+class ObservationImport(BaseModel):
+    items: list[InventoryObservation]
+
+
 class ReviewUpdate(BaseModel):
     status: str
     note: str = ""
@@ -38,6 +50,20 @@ def get_inventory():
 def put_inventory(request: InventoryImport):
     try:
         count = database.replace_inventory([item.model_dump() for item in request.items])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"saved": count}
+
+
+@app.get("/inventory/comparison")
+def get_inventory_comparison():
+    return database.inventory_comparison()
+
+
+@app.put("/inventory/observations")
+def put_inventory_observations(request: ObservationImport):
+    try:
+        count = database.replace_observations([item.model_dump() for item in request.items])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"saved": count}

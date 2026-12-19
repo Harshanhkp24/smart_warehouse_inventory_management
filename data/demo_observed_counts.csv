@@ -1,0 +1,4 @@
+sku,observed_zone,observed_quantity,source,notes
+DEMO-BOX-001,Receiving,10,Demo simulation,Two units below expected
+DEMO-BOX-002,Storage A,8,Demo simulation,Matches expected quantity
+DEMO-BOX-003,Dispatch,6,Demo simulation,One unit above expected
