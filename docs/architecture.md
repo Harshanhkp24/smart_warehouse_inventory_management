@@ -5,7 +5,9 @@
 ```mermaid
 flowchart LR
     CAM[Recorded video / IP camera] --> SRC[Video source adapter]
-    SRC --> PIPE[Frame processing pipeline]
+    SRC --> QA[Frame quality gate]
+    QA -->|usable sample| PIPE[Frame processing pipeline]
+    QA -->|uncertain| ABSTAIN[Stop and request manual review]
     PIPE --> DET[YOLO detector]
     DET --> TRACK[ByteTrack association]
     TRACK --> ZONE[Zone transition rules]
@@ -26,6 +28,14 @@ flowchart LR
 - **Application services** own inventory import, event review, and reconciliation use cases. FastAPI and Streamlit are adapters over those services.
 - **Persistence** stores expected inventory, observed count snapshots, and movement events. SQLite is for local development; a deployed multi-service system should use PostgreSQL.
 - **Review dashboard** presents evidence and discrepancies. Candidate detections do not silently update inventory.
+
+## Video ingestion and quality behavior
+
+`app/video_sources.py` provides a sequential OpenCV source adapter for local video files and RTSP(S) URLs. It decodes frames and reports timestamps; it does not persist the original video. In the current local demo, operators place recorded clips in `data/videos/`. A production camera deployment would run the video worker on a machine with network access to the cameras, typically on the warehouse LAN or an edge computer. It should send metadata and limited evidence references to the API, not stream all footage through the dashboard.
+
+Before detection, the review flow samples up to 12 initial frames and checks minimum resolution, Laplacian sharpness, and average brightness. If fewer than half pass, processing abstains and reports quality flags. This is a conservative preflight check, not a guarantee that every later frame is clear; continuous quality monitoring and per-frame suppression belong in the production worker. A quality pass still does not prove a product SKU or authorize a stock change.
+
+Original footage should remain in an access-controlled video store or the site's recorder with a retention policy. The application database should hold event metadata and authorized evidence references rather than large video blobs.
 
 ## Current verification boundary
 

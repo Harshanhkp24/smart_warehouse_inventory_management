@@ -8,6 +8,7 @@ import streamlit as st
 
 from app.tracking import track_video
 from app.services import events, inventory
+from app.video_sources import inspect_video_source
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = ROOT / "data" / "videos"
@@ -176,7 +177,16 @@ with review_tab:
                     observed_events = []
                     with st.status("Processing video sequentially with ByteTrack…", expanded=True) as status:
                         try:
-                            observed_events = list(track_video(model, chosen, camera_zones, selected_camera))
+                            quality = inspect_video_source(chosen)
+                            st.write(
+                                f"Frame quality: {quality['quality']} "
+                                f"({quality['usable_frames']}/{quality['sampled_frames']} usable sample frames)."
+                            )
+                            if quality["flags"]:
+                                st.caption("Quality flags: " + ", ".join(quality["flags"]))
+                            observed_events = list(track_video(
+                                model, chosen, camera_zones, selected_camera, quality_report=quality
+                            ))
                             if observed_events:
                                 observed_events = events.record_candidates(observed_events)
                             status.update(label=f"Review ready: {len(observed_events)} zone-entry observations", state="complete")
