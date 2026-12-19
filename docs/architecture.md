@@ -33,9 +33,9 @@ flowchart LR
 
 `app/video_sources.py` provides a sequential OpenCV source adapter for local video files and RTSP(S) URLs. It decodes frames and reports timestamps; it does not persist the original video. In the current local demo, operators place recorded clips in `data/videos/`. A production camera deployment would run the video worker on a machine with network access to the cameras, typically on the warehouse LAN or an edge computer. It should send metadata and limited evidence references to the API, not stream all footage through the dashboard.
 
-Before detection, the review flow samples up to 12 initial frames and checks minimum resolution, Laplacian sharpness, and average brightness. If fewer than half pass, processing abstains and reports quality flags. This is a conservative preflight check, not a guarantee that every later frame is clear; continuous quality monitoring and per-frame suppression belong in the production worker. A quality pass still does not prove a product SKU or authorize a stock change.
+Original footage should remain in an access-controlled video store or the site's recorder with a retention policy. The application database holds event metadata and evidence references rather than large video blobs. The worker saves an annotated evidence frame for each candidate zone event in its configured evidence store; managers see it beside the event details.
 
-Original footage should remain in an access-controlled video store or the site's recorder with a retention policy. The application database should hold event metadata and authorized evidence references rather than large video blobs.
+During sequential processing, every decoded frame is checked for minimum resolution, sharpness, and exposure. Poor-quality frames are excluded from detection. The worker resets its tracker association state at the start of an uncertain section, records the affected frame range and quality flags, then starts fresh when usable frames resume. This prevents it from associating objects across an untrusted video gap. Track continuity can still fail during normal occlusion, so a human reviews each candidate.
 
 ## Current verification boundary
 

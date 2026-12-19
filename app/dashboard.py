@@ -6,9 +6,8 @@ import cv2
 import pandas as pd
 import streamlit as st
 
-from app.tracking import track_video
 from app.services import events, inventory
-from app.video_sources import inspect_video_source
+from app.worker import process_video
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = Path(os.getenv("WAREHOUSE_VIDEO_DIR", ROOT / "data" / "videos"))
@@ -177,18 +176,29 @@ with review_tab:
                     observed_events = []
                     with st.status("Processing video sequentially with ByteTrack…", expanded=True) as status:
                         try:
-                            quality = inspect_video_source(chosen)
-                            st.write(
-                                f"Frame quality: {quality['quality']} "
-                                f"({quality['usable_frames']}/{quality['sampled_frames']} usable sample frames)."
+                            report = process_video(
+                                model,
+                                chosen,
+                                camera_zones,
+                                selected_camera,
+                                on_event=lambda event: observed_events.extend(
+                                    events.record_candidates([event])
+                                ),
                             )
-                            if quality["flags"]:
-                                st.caption("Quality flags: " + ", ".join(quality["flags"]))
-                            observed_events = list(track_video(
-                                model, chosen, camera_zones, selected_camera, quality_report=quality
-                            ))
-                            if observed_events:
-                                observed_events = events.record_candidates(observed_events)
+                            st.write(
+                                f"Decoded {report.frames_processed} frames; "
+                                f"skipped {report.frames_skipped} for quality across "
+                                f"{len(report.uncertain_segments)} uncertain segment(s)."
+                            )
+                            if report.quality_flags:
+                                st.caption("Quality flags: " + ", ".join(
+                                    f"{flag} ({count})" for flag, count in sorted(report.quality_flags.items())
+                                ))
+                            if report.uncertain_segments:
+                                st.warning(
+                                    "Low-quality frames were excluded from detection. Track continuity was reset "
+                                    "across those sections, so movement there remains unverified."
+                                )
                             status.update(label=f"Review ready: {len(observed_events)} zone-entry observations", state="complete")
                         except Exception as exc:
                             status.update(label="Video tracking could not be completed", state="error")
@@ -271,6 +281,28 @@ with review_tab:
                     events.review_candidate(event["event_id"], event["review_status"], event["reviewer_note"] or "")
                 st.success("Review decisions saved to SQLite.")
                 st.rerun()
+
+            evidence_events = [event for event in all_events if event.get("evidence_path")]
+            if evidence_events:
+                st.subheader("Event evidence")
+                event_ids = [str(event.get("event_id", "")) for event in evidence_events]
+                selected_event_id = st.selectbox("Candidate event", event_ids)
+                evidence_event = next(event for event in evidence_events if event.get("event_id") == selected_event_id)
+                metadata_col, evidence_col = st.columns([1, 2])
+                with metadata_col:
+                    st.write(f"**Camera:** {evidence_event.get('camera_name', 'Unknown')}")
+                    st.write(f"**Zone:** {evidence_event.get('zone_name', 'Unknown')}")
+                    st.write(f"**Class:** {evidence_event.get('class_name', 'Unknown')}")
+                    st.write(f"**Track:** {evidence_event.get('track_id', 'Unknown')}")
+                    st.write(f"**Frame:** {evidence_event.get('video_frame', 'Unknown')}")
+                    st.write(f"**Confidence:** {evidence_event.get('confidence', 'Unknown')}")
+                    st.write("Track IDs are temporary associations. This event is a review candidate, not SKU identity.")
+                with evidence_col:
+                    evidence_path = Path(evidence_event["evidence_path"])
+                    if evidence_path.is_file():
+                        st.image(str(evidence_path), caption="Saved candidate frame with tracked object and configured zones", width="stretch")
+                    else:
+                        st.info("Evidence image is unavailable at this location. Check the configured evidence volume.")
         except (OSError, json.JSONDecodeError) as exc:
             st.error(f"Could not load the review queue: {exc}")
 

@@ -17,8 +17,8 @@ RUN python -m pip install --upgrade pip \
     && python -m pip install -r requirements.txt
 
 COPY --chown=warehouse:warehouse . .
-RUN mkdir -p /runtime /videos \
-    && chown warehouse:warehouse /runtime /videos
+RUN mkdir -p /runtime /videos /evidence \
+    && chown warehouse:warehouse /runtime /videos /evidence
 
 USER warehouse
 EXPOSE 8000 8501
