@@ -7,11 +7,11 @@ import pandas as pd
 import streamlit as st
 
 from app.tracking import track_video
+from app import database
 
 ROOT = Path(__file__).resolve().parents[1]
 VIDEO_DIR = ROOT / "data" / "videos"
 CONFIG_PATH = ROOT / "data" / "site_config.json"
-EVENTS_PATH = ROOT / "data" / "movement_events.jsonl"
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
@@ -70,14 +70,17 @@ with setup_tab:
                     st.dataframe(incoming, hide_index=True, width="stretch")
                     if st.button("Save imported inventory", type="primary"):
                         config["site_name"] = site_name.strip() or "My warehouse"
-                        config["inventory"] = incoming.astype(object).where(pd.notna(incoming), None).to_dict("records")
-                        save_config(config)
+                        try:
+                            database.replace_inventory(incoming.astype(object).where(pd.notna(incoming), None).to_dict("records"))
+                        except ValueError as exc:
+                            st.error(str(exc))
+                            st.stop()
                         st.success(f"Saved {len(incoming)} inventory records.")
                         st.rerun()
         except Exception as exc:
             st.error(f"Could not read this CSV: {exc}")
 
-    saved_inventory = pd.DataFrame(config.get("inventory", []), columns=INVENTORY_COLUMNS)
+    saved_inventory = pd.DataFrame(database.list_inventory(), columns=INVENTORY_COLUMNS)
     if not saved_inventory.empty:
         st.caption(f"Current saved inventory: {len(saved_inventory)} SKUs")
         st.dataframe(saved_inventory, hide_index=True, width="stretch")
@@ -154,28 +157,12 @@ with review_tab:
 
                 model = YOLO(MODEL_PATH)
                 if camera_zones and st.button("Track video and review zone entries", type="primary"):
-                    event_file = EVENTS_PATH
-                    event_file.parent.mkdir(parents=True, exist_ok=True)
                     observed_events = []
                     with st.status("Processing video sequentially with ByteTrack…", expanded=True) as status:
                         try:
                             observed_events = list(track_video(model, chosen, camera_zones, selected_camera))
                             if observed_events:
-                                existing = []
-                                if event_file.exists():
-                                    with event_file.open(encoding="utf-8") as stream:
-                                        existing = [json.loads(line) for line in stream if line.strip()]
-                                keys = {
-                                    (event.get("video_name"), event.get("camera_name"), event.get("track_id"), event.get("video_frame"), event.get("zone_name"))
-                                    for event in existing
-                                }
-                                observed_events = [
-                                    event for event in observed_events
-                                    if (event.get("video_name"), event.get("camera_name"), event.get("track_id"), event.get("video_frame"), event.get("zone_name")) not in keys
-                                ]
-                                with event_file.open("a", encoding="utf-8") as stream:
-                                    for event in observed_events:
-                                        stream.write(json.dumps(event) + "\n")
+                                observed_events = database.insert_events(observed_events)
                             status.update(label=f"Review ready: {len(observed_events)} zone-entry observations", state="complete")
                         except Exception as exc:
                             status.update(label="Video tracking could not be completed", state="error")
@@ -228,47 +215,35 @@ with review_tab:
     st.divider()
     st.subheader("Manager review queue")
     st.caption("Review decisions and notes are stored with the local event log. They do not change inventory quantities.")
-    if not EVENTS_PATH.exists():
+    all_events = database.list_events()
+    if not all_events:
         st.info("No tracked zone-entry observations yet. Process a video to create review items.")
     else:
         try:
-            with EVENTS_PATH.open(encoding="utf-8") as stream:
-                all_events = [json.loads(line) for line in stream if line.strip()]
-            if not all_events:
-                st.info("No tracked zone-entry observations yet.")
-            else:
-                review_frame = pd.DataFrame(all_events)
-                if "review_status" not in review_frame:
-                    review_frame["review_status"] = "needs_review"
-                if "reviewer_note" not in review_frame:
-                    review_frame["reviewer_note"] = ""
-                statuses = ["needs_review", "confirmed", "dismissed"]
-                review_frame["review_status"] = review_frame["review_status"].where(review_frame["review_status"].isin(statuses), "needs_review")
-                preferred = ["observed_at", "video_name", "camera_name", "video_seconds", "track_id", "class_name", "zone_name", "previous_zone", "confidence", "review_status", "reviewer_note"]
-                columns = [column for column in preferred if column in review_frame.columns]
-                with st.form("manager_review_form"):
-                    edited = st.data_editor(
-                        review_frame[columns],
-                        key="manager_review_editor",
-                        hide_index=True,
-                        width="stretch",
-                        alt="Candidate tracked movements with editable manager decisions and notes",
-                        column_config={
-                            "review_status": st.column_config.SelectboxColumn("Review status", options=statuses, required=True),
-                            "reviewer_note": st.column_config.TextColumn("Manager note"),
-                            "confidence": st.column_config.NumberColumn("Detection confidence", format="%.3f", disabled=True),
-                        },
-                        disabled=[column for column in columns if column not in {"review_status", "reviewer_note"}],
-                    )
-                    save_reviews = st.form_submit_button("Save review decisions", type="primary")
-                if save_reviews:
-                    decisions = edited[["review_status", "reviewer_note"]].fillna("").to_dict("records")
-                    for event, decision in zip(all_events, decisions):
-                        event.update(decision)
-                    with EVENTS_PATH.open("w", encoding="utf-8") as stream:
-                        for event in all_events:
-                            stream.write(json.dumps(event) + "\n")
-                    st.success("Review decisions saved to the local event log.")
-                    st.rerun()
+            review_frame = pd.DataFrame(all_events)
+            statuses = ["needs_review", "confirmed", "dismissed"]
+            review_frame["review_status"] = review_frame["review_status"].where(review_frame["review_status"].isin(statuses), "needs_review")
+            preferred = ["event_id", "observed_at", "video_name", "camera_name", "video_seconds", "track_id", "class_name", "zone_name", "previous_zone", "confidence", "review_status", "reviewer_note"]
+            columns = [column for column in preferred if column in review_frame.columns]
+            with st.form("manager_review_form"):
+                edited = st.data_editor(
+                    review_frame[columns],
+                    key="manager_review_editor",
+                    hide_index=True,
+                    width="stretch",
+                    alt="Candidate tracked movements with editable manager decisions and notes",
+                    column_config={
+                        "review_status": st.column_config.SelectboxColumn("Review status", options=statuses, required=True),
+                        "reviewer_note": st.column_config.TextColumn("Manager note"),
+                        "confidence": st.column_config.NumberColumn("Detection confidence", format="%.3f", disabled=True),
+                    },
+                    disabled=[column for column in columns if column not in {"review_status", "reviewer_note"}],
+                )
+                save_reviews = st.form_submit_button("Save review decisions", type="primary")
+            if save_reviews:
+                for _, event in edited.iterrows():
+                    database.update_event_review(event["event_id"], event["review_status"], event["reviewer_note"] or "")
+                st.success("Review decisions saved to SQLite.")
+                st.rerun()
         except (OSError, json.JSONDecodeError) as exc:
             st.error(f"Could not load the review queue: {exc}")
