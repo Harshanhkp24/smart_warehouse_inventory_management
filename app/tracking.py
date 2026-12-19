@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import cv2
 import numpy as np
 
+from app.video_sources import inspect_video_source
+
 
 def parse_polygon(value, width, height):
     points = []
@@ -19,8 +21,14 @@ def parse_polygon(value, width, height):
     return points
 
 
-def track_video(model, video_path, zones, camera_name, confidence=0.45, min_hits=3):
+def track_video(model, video_path, zones, camera_name, confidence=0.45, min_hits=3, quality_report=None):
     """Yield buffered zone-entry events after a track is observed repeatedly."""
+    quality = quality_report or inspect_video_source(video_path)
+    if quality["quality"] == "uncertain":
+        raise ValueError(
+            "Video quality is too uncertain for tracking. Improve focus, lighting, or resolution "
+            f"and review manually. Sample flags: {', '.join(quality['flags']) or 'insufficient usable frames'}."
+        )
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise ValueError("Video could not be opened")
@@ -81,6 +89,8 @@ def track_video(model, video_path, zones, camera_name, confidence=0.45, min_hits
                     "previous_zone": previous_zone,
                     "class_name": result.names.get(int(class_id), str(class_id)),
                     "confidence": round(float(score), 3),
+                    "source_quality": quality["quality"],
+                    "quality_sampled_frames": quality["sampled_frames"],
                     "review_status": "needs_review",
                     "inventory_adjusted": False,
                 }
