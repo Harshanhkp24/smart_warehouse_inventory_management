@@ -134,7 +134,7 @@ with setup_tab:
 
 with review_tab:
     st.subheader("Recorded video review")
-    st.caption("This view inspects individual frames. It does not update inventory.")
+    st.caption("Tracked movements are candidate observations. A manager reviews them before operational use.")
     candidates = sorted(p for p in VIDEO_DIR.glob("*") if p.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv"})
     if not candidates:
         st.info("Add an MP4, MOV, AVI, or MKV file to `data/videos/`. Video files are excluded from Git.")
@@ -224,3 +224,51 @@ with review_tab:
                             st.caption("Frame detections are model observations. Run sequential tracking to create candidate zone entries for review.")
             except Exception as exc:
                 st.error(f"Could not load the configured model or analyze this frame: {exc}")
+
+    st.divider()
+    st.subheader("Manager review queue")
+    st.caption("Review decisions and notes are stored with the local event log. They do not change inventory quantities.")
+    if not EVENTS_PATH.exists():
+        st.info("No tracked zone-entry observations yet. Process a video to create review items.")
+    else:
+        try:
+            with EVENTS_PATH.open(encoding="utf-8") as stream:
+                all_events = [json.loads(line) for line in stream if line.strip()]
+            if not all_events:
+                st.info("No tracked zone-entry observations yet.")
+            else:
+                review_frame = pd.DataFrame(all_events)
+                if "review_status" not in review_frame:
+                    review_frame["review_status"] = "needs_review"
+                if "reviewer_note" not in review_frame:
+                    review_frame["reviewer_note"] = ""
+                statuses = ["needs_review", "confirmed", "dismissed"]
+                review_frame["review_status"] = review_frame["review_status"].where(review_frame["review_status"].isin(statuses), "needs_review")
+                preferred = ["observed_at", "video_name", "camera_name", "video_seconds", "track_id", "class_name", "zone_name", "previous_zone", "confidence", "review_status", "reviewer_note"]
+                columns = [column for column in preferred if column in review_frame.columns]
+                with st.form("manager_review_form"):
+                    edited = st.data_editor(
+                        review_frame[columns],
+                        key="manager_review_editor",
+                        hide_index=True,
+                        width="stretch",
+                        alt="Candidate tracked movements with editable manager decisions and notes",
+                        column_config={
+                            "review_status": st.column_config.SelectboxColumn("Review status", options=statuses, required=True),
+                            "reviewer_note": st.column_config.TextColumn("Manager note"),
+                            "confidence": st.column_config.NumberColumn("Detection confidence", format="%.3f", disabled=True),
+                        },
+                        disabled=[column for column in columns if column not in {"review_status", "reviewer_note"}],
+                    )
+                    save_reviews = st.form_submit_button("Save review decisions", type="primary")
+                if save_reviews:
+                    decisions = edited[["review_status", "reviewer_note"]].fillna("").to_dict("records")
+                    for event, decision in zip(all_events, decisions):
+                        event.update(decision)
+                    with EVENTS_PATH.open("w", encoding="utf-8") as stream:
+                        for event in all_events:
+                            stream.write(json.dumps(event) + "\n")
+                    st.success("Review decisions saved to the local event log.")
+                    st.rerun()
+        except (OSError, json.JSONDecodeError) as exc:
+            st.error(f"Could not load the review queue: {exc}")
