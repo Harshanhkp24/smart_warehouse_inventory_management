@@ -43,4 +43,4 @@ Inventory comparison currently consumes audited SKU counts. The generic detector
 
 ## Deployment shape
 
-For a single-machine pilot, the video worker should run near the cameras, while the dashboard and API can run as separate services. Use one shared PostgreSQL database for concurrent services; keep original video outside the database and store evidence references with access controls.
+For a single-machine pilot, Docker Compose runs the API and dashboard separately with shared persistent SQLite storage; the video worker should run near the cameras. For a multi-worker or multi-host deployment, use one shared PostgreSQL database and separate the video worker from the web services. Keep original video outside the database and store evidence references with access controls.

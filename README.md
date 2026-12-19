@@ -33,3 +33,9 @@ For development, put test videos in `data/videos/` (ignored by Git). The app pro
 - Evidence and timestamps accompany reviewable findings.
 
 See [the system architecture](docs/architecture.md) for component boundaries and deployment direction.
+
+## Run with Docker Compose
+
+Install Docker Desktop, then run `docker compose up --build`. Open the dashboard at `http://localhost:8504` and the API docs at `http://localhost:8000/docs`. Compose runs separate API and dashboard containers and shares SQLite plus site configuration in a persistent named volume. Uploaded/local review clips are stored in a separate named volume mounted at `/videos`.
+
+This Compose setup is a single-machine development or pilot deployment. For a multi-worker or multi-host deployment, move persistence to PostgreSQL and run the video worker near the camera network. Do not commit camera credentials, warehouse footage, or `.env` files.

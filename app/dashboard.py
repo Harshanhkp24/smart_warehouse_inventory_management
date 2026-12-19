@@ -11,8 +11,8 @@ from app.services import events, inventory
 from app.video_sources import inspect_video_source
 
 ROOT = Path(__file__).resolve().parents[1]
-VIDEO_DIR = ROOT / "data" / "videos"
-CONFIG_PATH = ROOT / "data" / "site_config.json"
+VIDEO_DIR = Path(os.getenv("WAREHOUSE_VIDEO_DIR", ROOT / "data" / "videos"))
+CONFIG_PATH = Path(os.getenv("WAREHOUSE_CONFIG_PATH", ROOT / "data" / "site_config.json"))
 MODEL_PATH = os.getenv("WAREHOUSE_MODEL_PATH", "").strip()
 INVENTORY_COLUMNS = ["sku", "product_name", "expected_zone", "expected_quantity"]
 ZONE_COLUMNS = ["zone_name", "camera_name", "notes", "polygon_normalized"]
