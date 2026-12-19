@@ -5,4 +5,5 @@ __pycache__/
 *.sqlite*
 data/videos/*
 !data/videos/.gitkeep
+data/evidence/*
 data/site_config.json

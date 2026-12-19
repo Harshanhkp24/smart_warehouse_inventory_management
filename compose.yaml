@@ -17,6 +17,7 @@ services:
       WAREHOUSE_DB_PATH: /runtime/warehouse.db
       WAREHOUSE_CONFIG_PATH: /runtime/site_config.json
       WAREHOUSE_VIDEO_DIR: /videos
+      WAREHOUSE_EVIDENCE_DIR: /evidence
     ports:
       - "8504:8501"
     healthcheck:
@@ -28,6 +29,7 @@ services:
     volumes:
       - warehouse_data:/runtime
       - warehouse_videos:/videos
+      - warehouse_evidence:/evidence
     depends_on:
       api:
         condition: service_healthy
@@ -36,3 +38,4 @@ services:
 volumes:
   warehouse_data:
   warehouse_videos:
+  warehouse_evidence:
