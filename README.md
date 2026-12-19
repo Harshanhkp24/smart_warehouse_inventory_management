@@ -19,6 +19,8 @@ streamlit run app/dashboard.py
 
 Set `WAREHOUSE_MODEL_PATH` to a compatible Ultralytics model to enable detections. Without it, the dashboard clearly reports that detections are unavailable; it does not pretend to have analyzed the footage. Use the dashboard's CSV template for inventory import.
 
+For a live camera scan, configure camera zones, import the manager's SKU list, and map each model class to the SKU it represents in **Warehouse setup**. In **Video review**, provide an RTSP/RTSPS URL and run a bounded scan. The stream URL is used for that scan and is not saved in site configuration. Quality-gated tracks for mapped classes update observed counts and the inventory comparison. Expected quantities from the manager's inventory remain the baseline. A generic detector cannot distinguish two SKUs that look alike; use a site-trained model or barcode/label reader for that case.
+
 Run the REST API separately with `py -m uvicorn app.api:app --reload`. Open `http://127.0.0.1:8000/docs` to explore the inventory, comparison, event, and review endpoints. Streamlit currently uses the same SQLite repository directly; production deployment should use a shared PostgreSQL database when the API and dashboard run as separate services.
 
 ## Video handling

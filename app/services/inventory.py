@@ -15,5 +15,9 @@ def replace_observed(items):
     return database.replace_observations(items)
 
 
+def save_vision_observations(items):
+    return database.upsert_vision_observations(items)
+
+
 def compare_expected_to_observed():
     return database.inventory_comparison()
